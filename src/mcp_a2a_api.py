@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-FhirFlame MCP Server - Official MCP + A2A Standards Compliant API
+FhirFlame MCP Server - REST API
 Following official MCP protocol and FastAPI A2A best practices
 Auth0 integration available for production (disabled for development)
 """
@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Dict, Any, Optional, List, Union
 import os
+import json
 import time
 import httpx
 # Optional Auth0 imports for production
@@ -21,8 +22,13 @@ except ImportError:
     AuthorizationCodeBearer = None
     AUTHLIB_AVAILABLE = False
 
-from .fhirflame_mcp_server import FhirFlameMCPServer
+from .fhirflame_mcp_server import FhirFlameMCPServer, Review
 from .monitoring import monitor
+
+try:
+    from rate_limiter import enforce_rate_limit
+except ImportError:
+    from ..rate_limiter import enforce_rate_limit
 
 # Environment configuration
 DEVELOPMENT_MODE = os.getenv("FHIRFLAME_DEV_MODE", "true").lower() == "true"
@@ -49,7 +55,8 @@ class ProcessDocumentRequest(BaseModel):
 
 class ValidateFhirRequest(BaseModel):
     fhir_bundle: Dict[str, Any] = Field(..., description="FHIR bundle to validate")
-    validation_level: str = Field(default="strict", pattern="^(strict|moderate|basic)$")
+    fhir_version: str = "R4"
+    validation_level: str = "standard"
 
 class A2AResponse(BaseModel):
     """A2A standard response format"""
@@ -60,11 +67,11 @@ class A2AResponse(BaseModel):
 
 # Initialize FastAPI with OpenAPI compliance
 app = FastAPI(
-    title="FhirFlame MCP A2A API",
-    description="Official MCP-compliant API with A2A access to medical document processing",
+    title="FhirFlame REST API",
+    description="REST access to document processing, lab review and structural checks",
     version="1.0.0",
     openapi_tags=[
-        {"name": "mcp", "description": "Official MCP protocol endpoints"},
+        {"name": "mcp", "description": "REST tool adapters"},
         {"name": "a2a", "description": "API-to-API endpoints"},
         {"name": "health", "description": "System health and monitoring"}
     ],
@@ -141,7 +148,7 @@ async def health_check():
         health_data = {
             "status": "healthy",
             "service": "fhirflame-mcp-a2a",
-            "mcp_server": "operational",
+            "tool_handlers": "loaded",
             "development_mode": DEVELOPMENT_MODE,
             "auth_provider": "auth0" if (AUTH0_DOMAIN and not DEVELOPMENT_MODE) else "dev-key",
             "uptime_seconds": time.time() - server_start_time,
@@ -181,6 +188,13 @@ async def mcp_call_tool(
     start_time = time.time()
     user_id = user if isinstance(user, str) else user.get("sub", "unknown")
     input_size = len(str(request.arguments))
+
+    rate_limit_error = enforce_rate_limit(user_id, action="process")
+    if rate_limit_error:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=rate_limit_error.replace("**", "").replace("\n\n", " ")
+        )
     
     # Log MCP request
     monitor.log_a2a_api_request(
@@ -226,7 +240,7 @@ async def mcp_call_tool(
             return MCPToolResponse(
                 content=[{
                     "type": "text",
-                    "text": str(result)
+                    "text": json.dumps(result)
                 }],
                 isError=not result.get("success", True)
             )
@@ -292,6 +306,13 @@ async def a2a_process_document(
     start_time = time.time()
     user_id = user if isinstance(user, str) else user.get("sub", "unknown")
     text_length = len(request.document_content)
+
+    rate_limit_error = enforce_rate_limit(user_id, action="process")
+    if rate_limit_error:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=rate_limit_error.replace("**", "").replace("\n\n", " ")
+        )
     
     # Log API request
     monitor.log_a2a_api_request(
@@ -409,6 +430,17 @@ async def a2a_process_document(
             }
         )
 
+@app.post("/api/v1/review-lab", response_model=A2AResponse, tags=["a2a"])
+async def review_lab_report(request: Review, user=Depends(verify_token)):
+    user_id = user if isinstance(user, str) else user.get("sub", "unknown")
+    if enforce_rate_limit(user_id, action="process"):
+        raise HTTPException(status_code=429, detail="Rate limit reached.")
+    result = await mcp_server.call_tool("review_lab_report", request.model_dump())
+    if not result["success"]:
+        raise HTTPException(status_code=422, detail=result.get("error") or result["validation"]["errors"])
+    return A2AResponse(success=True, data=result, metadata={"endpoint": "review-lab"})
+
+
 @app.post("/api/v1/validate-fhir", response_model=A2AResponse, tags=["a2a"])
 async def a2a_validate_fhir(
     request: ValidateFhirRequest,
@@ -416,10 +448,19 @@ async def a2a_validate_fhir(
 ) -> A2AResponse:
     """A2A endpoint for FHIR bundle validation"""
     start_time = time.time()
+    user_id = user if isinstance(user, str) else user.get("sub", "unknown")
+
+    rate_limit_error = enforce_rate_limit(user_id, action="process")
+    if rate_limit_error:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=rate_limit_error.replace("**", "").replace("\n\n", " ")
+        )
     
     try:
         result = await mcp_server.call_tool("validate_fhir_bundle", {
             "fhir_bundle": request.fhir_bundle,
+            "fhir_version": request.fhir_version,
             "validation_level": request.validation_level
         })
         
@@ -459,9 +500,9 @@ async def get_openapi():
 async def root():
     """API root with service information"""
     return {
-        "service": "FhirFlame MCP A2A API",
+        "service": "FhirFlame REST API",
         "version": "1.0.0",
-        "protocols": ["MCP", "REST A2A"],
+        "protocols": ["REST"],
         "development_mode": DEVELOPMENT_MODE,
         "authentication": {
             "provider": "auth0" if (AUTH0_DOMAIN and not DEVELOPMENT_MODE) else "api-key",
@@ -469,7 +510,7 @@ async def root():
         },
         "endpoints": {
             "mcp": ["/mcp/tools/call", "/mcp/tools/list"],
-            "a2a": ["/api/v1/process-document", "/api/v1/validate-fhir"],
+            "a2a": ["/api/v1/process-document", "/api/v1/validate-fhir", "/api/v1/review-lab"],
             "health": ["/health"]
         },
         "documentation": "/docs" if DEVELOPMENT_MODE else "disabled"
@@ -478,7 +519,7 @@ async def root():
 if __name__ == "__main__":
     import uvicorn
     
-    print(f"🚀 Starting FhirFlame MCP A2A API")
+    print(f"🚀 Starting FhirFlame REST API")
     print(f"📋 Development mode: {DEVELOPMENT_MODE}")
     print(f"🔐 Auth provider: {'Auth0' if (AUTH0_DOMAIN and not DEVELOPMENT_MODE) else 'Dev API Key'}")
     print(f"📖 Documentation: {'/docs' if DEVELOPMENT_MODE else 'disabled'}")

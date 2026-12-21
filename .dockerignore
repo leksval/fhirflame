@@ -1,0 +1,13 @@
+*
+!requirements.txt
+!src/
+!static/
+!app.py
+!database.py
+!frontend_ui.py
+!deployment_env.py
+!rate_limiter.py
+!mcp_stdio.py
+!fhirflame_logo*.svg
+!index.html
+**/__pycache__/

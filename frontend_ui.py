@@ -1,12 +1,19 @@
+import base64
+from pathlib import Path
+import os
+os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 import gradio as gr
+from src.review_ui import REVIEW_SHORTCUTS, create_review_tab
+from src.result_views import draft_summary, imaging_summary
+from src.policy import allow_cloud
 import pandas as pd
 import time
 import threading
 import asyncio
 import sys
-import os
 import datetime
 from src.heavy_workload_demo import ModalContainerScalingDemo, RealTimeBatchProcessor
+from rate_limiter import rate_limiter, enforce_rate_limit, get_user_id_from_request
 
 # Import dashboard functions from app.py to ensure proper integration
 sys.path.append(os.path.dirname(__file__))
@@ -75,37 +82,35 @@ def create_text_processing_tab(process_text_only, cancel_current_task, get_dashb
                               dashboard_state, get_dashboard_metrics):
     """Create the text processing tab"""
     
-    with gr.Tab("📝 Text Processing"):
-        gr.Markdown("### Medical Text Analysis")
-        gr.Markdown("Process medical text directly with entity extraction and FHIR generation")
+    with gr.Tab("Text drafts", elem_id="ff-notes"):
+        gr.Markdown("## Extract from text")
+        gr.Markdown("Use a synthetic English note. Extracted mentions and optional model suggestions need review. Use Lab review for approved results.")
         
         with gr.Row():
             with gr.Column():
-                gr.Markdown("### Medical Text Input")
                 text_input = gr.Textbox(
-                    label="Medical Text",
-                    placeholder="Enter medical text here...",
+                    label="Synthetic note",
+                    placeholder="Paste synthetic text here…",
                     lines=8
                 )
                 
                 enable_fhir_text = gr.Checkbox(
-                    label="Generate FHIR Resources",
+                    label="Generate a draft R4 collection",
                     value=False
                 )
                 
                 with gr.Row():
-                    process_text_btn = gr.Button("🔍 Process Text", variant="primary")
-                    cancel_text_btn = gr.Button("❌ Cancel", variant="secondary", visible=False)
+                    process_text_btn = gr.Button("Extract from text", variant="primary")
+                    cancel_text_btn = gr.Button("Clear results", variant="secondary", visible=False)
             
-            with gr.Column():
-                gr.Markdown("### Results")
-                text_status = gr.HTML(value="🔄 Ready to process")
+            with gr.Column(elem_classes=["ff-results"]):
+                text_status = gr.HTML('<p class="ff-result-message">Extract a note to review measurements and mentions.</p>', padding=False)
                 
-                with gr.Accordion("🔍 Entities", open=True):
+                with gr.Accordion("Extracted data · JSON", open=False):
                     extracted_entities = gr.JSON(label="Entities")
                 
-                with gr.Accordion("🏥 FHIR", open=True):
-                    fhir_resources = gr.JSON(label="FHIR Data")
+                with gr.Accordion("Draft R4 collection · JSON", open=False):
+                    fhir_resources = gr.JSON(label="Unreviewed draft")
                     
         return {
             "text_input": text_input,
@@ -121,43 +126,42 @@ def create_document_upload_tab(process_file_only, cancel_current_task, get_dashb
                               dashboard_state, get_dashboard_metrics):
     """Create the document upload tab"""
     
-    with gr.Tab("📄 Document Upload"):
-        gr.Markdown("### Document Processing")
-        gr.Markdown("Upload and process medical documents with comprehensive analysis")
-        gr.Markdown("**Supported formats:** PDF, DOCX, DOC, TXT, JPG, JPEG, PNG, GIF, BMP, WEBP, TIFF")
+    with gr.Tab("File drafts", elem_id="ff-files"):
+        gr.Markdown("## Extract from a file")
+        gr.Markdown("Check the text against the original. Local OCR uses Tesseract and scanned PDFs also need Poppler. Results are unreviewed.")
+        gr.Markdown("PDF · DOCX · TXT · JPG · JPEG · PNG · GIF · BMP · WEBP · TIFF")
         
         with gr.Row():
             with gr.Column():
-                gr.Markdown("### Document Upload")
                 file_input = gr.File(
-                    label="Upload Medical Document",
-                    file_types=[".pdf", ".docx", ".doc", ".txt", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif"]
+                    label="Synthetic document",
+                    file_types=[".pdf", ".docx", ".txt", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif"]
                 )
                 
                 enable_mistral_ocr = gr.Checkbox(
-                    label="🔍 Enable Mistral OCR (Advanced OCR for Images/PDFs)",
-                    value=True,
-                    info="Uses Mistral API for enhanced OCR processing of images and scanned documents"
+                    label="Use Mistral OCR",
+                    value=False,
+                    visible=allow_cloud() and bool(os.getenv("MISTRAL_API_KEY")),
+                    info="Sends the file to Mistral for OCR. Use only synthetic documents."
                 )
                 
                 enable_fhir_file = gr.Checkbox(
-                    label="Generate FHIR Resources",
+                    label="Generate a draft R4 collection",
                     value=False
                 )
                 
                 with gr.Row():
-                    process_file_btn = gr.Button("📄 Process File", variant="primary")
-                    cancel_file_btn = gr.Button("❌ Cancel", variant="secondary", visible=False)
+                    process_file_btn = gr.Button("Extract from file", variant="primary")
+                    cancel_file_btn = gr.Button("Clear results", variant="secondary", visible=False)
             
-            with gr.Column():
-                gr.Markdown("### Results")
-                file_status = gr.HTML(value="Ready to process documents")
+            with gr.Column(elem_classes=["ff-results"]):
+                file_status = gr.HTML('<p class="ff-result-message">Extract a document to review measurements and mentions.</p>', padding=False)
                 
-                with gr.Accordion("🔍 Entities", open=True):
+                with gr.Accordion("Extracted data · JSON", open=False):
                     file_entities = gr.JSON(label="Entities")
                 
-                with gr.Accordion("🏥 FHIR", open=True):
-                    file_fhir = gr.JSON(label="FHIR Data")
+                with gr.Accordion("Draft R4 collection · JSON", open=False):
+                    file_fhir = gr.JSON(label="Unreviewed draft")
                     
         return {
             "file_input": file_input,
@@ -174,31 +178,29 @@ def create_dicom_processing_tab(process_dicom_only, cancel_current_task, get_das
                                dashboard_state, get_dashboard_metrics):
     """Create the DICOM processing tab"""
     
-    with gr.Tab("🏥 DICOM Processing"):
-        gr.Markdown("### Medical Imaging Analysis")
-        gr.Markdown("Process DICOM files for medical imaging analysis and metadata extraction")
+    with gr.Tab("DICOM metadata", elem_id="ff-images"):
+        gr.Markdown("## Inspect DICOM metadata")
+        gr.Markdown("Read a synthetic DICOM header and inspect Patient and ImagingStudy resources. Images are not interpreted.")
         
         with gr.Row():
             with gr.Column():
-                gr.Markdown("### DICOM Upload")
                 dicom_input = gr.File(
-                    label="Upload DICOM File",
+                    label="Synthetic DICOM file",
                     file_types=[".dcm", ".dicom"]
                 )
                 
                 with gr.Row():
-                    process_dicom_btn = gr.Button("🏥 Process DICOM", variant="primary")
-                    cancel_dicom_btn = gr.Button("❌ Cancel", variant="secondary", visible=False)
+                    process_dicom_btn = gr.Button("Read metadata", variant="primary")
+                    cancel_dicom_btn = gr.Button("Clear results", variant="secondary", visible=False)
             
-            with gr.Column():
-                gr.Markdown("### Results")
-                dicom_status = gr.HTML(value="Ready to process DICOM files")
+            with gr.Column(elem_classes=["ff-results"]):
+                dicom_status = gr.HTML('<p class="ff-result-message">Read a DICOM header to see the patient and study details.</p>', padding=False)
                 
-                with gr.Accordion("📊 DICOM Analysis", open=False):
-                    dicom_analysis = gr.JSON(label="DICOM Metadata & Analysis")
+                with gr.Accordion("Source metadata · JSON", open=False):
+                    dicom_analysis = gr.JSON(label="DICOM metadata")
                 
-                with gr.Accordion("🏥 FHIR Imaging", open=True):
-                    dicom_fhir = gr.JSON(label="FHIR ImagingStudy")
+                with gr.Accordion("R4 collection · JSON", open=False):
+                    dicom_fhir = gr.JSON(label="Patient and ImagingStudy")
                     
         return {
             "dicom_input": dicom_input,
@@ -212,12 +214,11 @@ def create_dicom_processing_tab(process_dicom_only, cancel_current_task, get_das
 def create_heavy_workload_tab():
     """Create the heavy workload demo tab"""
     
-    with gr.Tab("🚀 Heavy Workload Demo"):
+    with gr.Tab("Scaling simulation", elem_id="ff-scale"):
         if is_modal_available():
             # Demo title
-            gr.Markdown("## 🚀 FhirFlame Modal Container Auto-Scaling Demo")
-            gr.Markdown(f"**Environment:** {get_environment_name()}")
-            gr.Markdown("This demo showcases automatic horizontal scaling of containers based on workload.")
+            gr.Markdown("## Simulated container scaling")
+            gr.Markdown("This simulation uses generated load and container metrics. It does not report live cloud capacity.")
             
             # Demo controls
             with gr.Row():
@@ -232,9 +233,9 @@ def create_heavy_workload_tab():
                     )
                     
                     with gr.Row():
-                        start_demo_btn = gr.Button("🚀 Start Modal Container Scaling", variant="primary")
-                        stop_demo_btn = gr.Button("⏹️ Stop Demo", variant="secondary", visible=False)
-                        refresh_btn = gr.Button("🔄 Refresh", variant="secondary")
+                        start_demo_btn = gr.Button("Start simulation", variant="primary")
+                        stop_demo_btn = gr.Button("Stop simulation", variant="secondary", visible=False)
+                        refresh_btn = gr.Button("Refresh", variant="secondary", elem_classes=["ff-refresh"])
                     
                 with gr.Column():
                     gr.Markdown("### Scaling Metrics")
@@ -293,53 +294,57 @@ def create_heavy_workload_tab():
 def create_system_stats_tab(get_simple_agent_status):
     """Create the system stats tab"""
     
-    with gr.Tab("📊 System Dashboard"):
-        gr.Markdown("## System Status & Metrics")
-        gr.Markdown("*Updates when tasks complete or fail*")
+    with gr.Tab("System", elem_id="ff-system"):
+        gr.Markdown("## System configuration")
+        gr.Markdown("History covers text, file and DICOM jobs. Sample batches and lab review decisions stay separate.")
         
         with gr.Row():
             with gr.Column():
-                gr.Markdown("### 🖥️ System Status")
+                gr.Markdown("### Available tools")
                 
                 agent_status_display = gr.HTML(
                     value=get_simple_agent_status()
                 )
                 
                 with gr.Row():
-                    refresh_status_btn = gr.Button("🔄 Refresh Status", variant="secondary")
+                    refresh_status_btn = gr.Button(
+                        "Refresh configuration", variant="secondary", elem_classes=["ff-refresh"]
+                    )
                 
                 last_updated_display = gr.HTML(
                     value="<p><small>Last updated: Never</small></p>"
                 )
             
             with gr.Column():
-                gr.Markdown("### 📁 File Processing Dashboard")
+                gr.Markdown("### Saved processing jobs")
                 
                 processing_status = gr.HTML(
-                    value="<p>📊 No files processed yet</p>"
+                    value="<p>Run a text, file or imaging job to view its status.</p>"
                 )
                 
                 metrics_display = gr.DataFrame(
                     value=[["Total Files", 0], ["Success Rate", "0%"], ["Last Update", "None"]],
                     headers=["Metric", "Value"],
-                    label="📊Metrics",
+                    label="Metrics",
                     interactive=False
                 )
                 
                 # Add processed jobs history
-                gr.Markdown("### 📋 Recent Processing Jobs")
+                gr.Markdown("### Recent jobs")
                 jobs_history_display = gr.DataFrame(
                     value=[],
-                    headers=["Job Name", "Category", "Status", "Processing Time"],
-                    label="⚙️Processing Jobs History",
+                    headers=["Submission", "Type", "Status", "Time"],
+                    label="Processing jobs",
                     interactive=False,
-                    column_widths=["50%", "20%", "15%", "15%"]
+                    column_widths=["38%", "22%", "23%", "17%"]
                 )
                 
                 # Add database management section
-                gr.Markdown("### 🗂️ Database Management")
+                gr.Markdown("### Job history")
                 with gr.Row():
-                    clear_db_btn = gr.Button("🗑️ Clear Database", variant="secondary", size="sm")
+                    clear_db_btn = gr.Button(
+                        "Clear job history", variant="secondary", size="sm", elem_classes=["ff-clear"]
+                    )
                     clear_status = gr.Markdown("", visible=False)
                 
                 def clear_database():
@@ -347,7 +352,7 @@ def create_system_stats_tab(get_simple_agent_status):
                         # Import database functions
                         from database import clear_all_jobs
                         clear_all_jobs()
-                        return gr.update(value="✅ Database cleared successfully!", visible=True)
+                        return gr.update(value="Job history cleared.", visible=True)
                     except Exception as e:
                         return gr.update(value=f"❌ Error clearing database: {e}", visible=True)
                 
@@ -373,341 +378,61 @@ def create_medical_ui(process_text_only, process_file_only, process_dicom_only,
     global _add_file_to_dashboard
     _add_file_to_dashboard = add_file_to_dashboard
     
-    # Clean, organized CSS for FhirFlame branding
-    logo_css = """
-    <style>
-    /* ====== LOGO STYLING ====== */
-    .fhirflame-logo-zero-padding img {
-        width: 100% !important;
-        height: 100% !important;
-        object-fit: contain !important;
-        padding: 0 !important;
-        margin: 0 !important;
-        display: block !important;
-    }
-    
-    .fhirflame-subtitle {
-        color: var(--body-text-color-subdued, #474747);
-        font-size: 16px;
-        font-weight: normal;
-        line-height: 1.5;
-        text-align: left;
-        max-width: 800px;
-        margin: 0;
-        padding: 0;
-        display: block;
-    }
-    
-    .fhirflame-mvp-text {
-        color: var(--body-text-color) !important;
-        opacity: 0.7 !important;
-        font-weight: 500 !important;
-    }
-    
-    /* ====== BRAND COLORS ====== */
-    /* Primary buttons - red */
-    button[data-variant="primary"],
-    .gr-button[data-variant="primary"],
-    .gr-button-primary,
-    .primary {
-        background: #B71C1C !important;
-        border-color: #B71C1C !important;
-    }
-    
-    button[data-variant="primary"]:hover,
-    .gr-button[data-variant="primary"]:hover,
-    .gr-button-primary:hover {
-        background: #9B1B1B !important;
-        border-color: #9B1B1B !important;
-    }
-    
-    /* Selected tabs - red with BLACK underlines */
-    .gr-tab-nav button.selected,
-    button[role="tab"][aria-selected="true"],
-    .gr-tabs button.selected,
-    .gr-tabs .gr-tab-nav button[aria-selected="true"] {
-        background: #B71C1C !important;
-        border-color: #B71C1C !important;
-        color: white !important;
-        border-bottom: 3px solid #000000 !important;
-    }
-    
-    /* Tab underlines and borders - BLACK */
-    .gr-tab-nav button.selected::after,
-    .gr-tab-nav button:focus::after,
-    .gr-tab-nav button:active::after,
-    button[role="tab"][aria-selected="true"]::after,
-    .gr-tabs button.selected::after,
-    .gr-tabs button:hover::after,
-    .gr-tabs button:focus::after,
-    .gr-tabs button:active::after {
-        background: #000000 !important;
-        border-color: #000000 !important;
-        border-bottom-color: #000000 !important;
-    }
-    
-    /* Tab containers and nav */
-    .gr-tab-nav,
-    .gr-tabs {
-        border-bottom: 1px solid #000000 !important;
-    }
-    
-    /* Checkboxes - red */
-    input[type="checkbox"]:checked,
-    .gr-checkbox input:checked {
-        background-color: #B71C1C !important;
-        border-color: #B71C1C !important;
-        accent-color: #B71C1C !important;
-    }
-    
-    /* Progress bars - red */
-    .progress-bar,
-    .gr-progress,
-    [role="progressbar"] {
-        background-color: #B71C1C !important;
-    }
-    
-    /* Links - red */
-    a {
-        color: #B71C1C !important;
-    }
-    
-    a:hover {
-        color: #9B1B1B !important;
-    }
-    
-    /* ====== SLIDERS - BLACK ULTRA AGGRESSIVE ====== */
-    input[type="range"],
-    .gr-slider input[type="range"],
-    .gradio-container input[type="range"],
-    div input[type="range"],
-    span input[type="range"],
-    * input[type="range"] {
-        accent-color: #000000 !important;
-        background: transparent !important;
-    }
-    
-    input[type="range"]::-webkit-slider-thumb,
-    .gr-slider input[type="range"]::-webkit-slider-thumb,
-    .gradio-container input[type="range"]::-webkit-slider-thumb {
-        background: #000000 !important;
-        border-color: #000000 !important;
-        color: #000000 !important;
-    }
-    
-    input[type="range"]::-moz-range-thumb,
-    .gr-slider input[type="range"]::-moz-range-thumb,
-    .gradio-container input[type="range"]::-moz-range-thumb {
-        background: #000000 !important;
-        border-color: #000000 !important;
-        color: #000000 !important;
-    }
-    
-    input[type="range"]::-webkit-slider-runnable-track,
-    input[type="range"]::-moz-range-track {
-        background: linear-gradient(to right, #000000 0%, #000000 var(--value, 50%), #e0e0e0 var(--value, 50%), #e0e0e0 100%) !important;
-    }
-    
-    /* Force all slider containers to use black */
-    .gr-block input[type="range"],
-    .gr-form input[type="range"],
-    div[data-testid*="slider"] input[type="range"],
-    div[data-testid*="range"] input[type="range"] {
-        accent-color: #000000 !important;
-    }
-    
-    /* ====== PREVENT BLACK BACKGROUNDS ON TEXT ====== */
-    label,
-    .gr-label,
-    .gr-markdown,
-    .gr-text,
-    span,
-    div:not(.gr-button):not([role="button"]) {
-        background: transparent !important;
-    }
-    
-    /* ====== THEME ADAPTATION ====== */
-    .gr-form,
-    .gr-block,
-    .gradio-container {
-        background: var(--background-fill-primary) !important;
-        color: var(--body-text-color) !important;
-    }
-    
-    .gr-markdown h1, .gr-markdown h2, .gr-markdown h3, .gr-markdown h4, .gr-markdown h5, .gr-markdown h6 {
-        color: var(--body-text-color) !important;
-    }
-    
-    .gr-markdown p, .gr-markdown span, .gr-markdown div {
-        color: var(--body-text-color-subdued) !important;
-    }
-    
-    /* ====== OVERRIDE ORANGE - NUCLEAR OPTION ====== */
-    /* Override CSS variables */
-    :root {
-        --slider-color: #000000 !important;
-        --accent-color: #000000 !important;
-        --primary-hue: 0 !important;
-        --primary-sat: 100% !important;
-        --primary-lit: 27% !important;
-        --color-orange: #000000 !important;
-        --primary-500: #B71C1C !important;
-        --primary-600: #B71C1C !important;
-    }
-    
-    /* Target ALL orange styles - BLACK in light mode, RED in dark mode */
-    *[style*="rgb(255, 165, 0)"],
-    *[style*="rgb(255,165,0)"],
-    *[style*="#ff8c00"],
-    *[style*="#ffa500"],
-    *[style*="orange"],
-    *[style*="hsl(39"],
-    *[style*="hsl(38"],
-    *[style*="hsl(40"],
-    *[class*="orange"],
-    .orange,
-    [data-color="orange"] {
-        background-color: #000000 !important;
-        color: #000000 !important;
-        border-color: #000000 !important;
-        accent-color: #000000 !important;
-    }
-    
-    /* Dark mode: Orange elements should be RED */
-    @media (prefers-color-scheme: dark) {
-        *[style*="rgb(255, 165, 0)"],
-        *[style*="rgb(255,165,0)"],
-        *[style*="#ff8c00"],
-        *[style*="#ffa500"],
-        *[style*="orange"],
-        *[style*="hsl(39"],
-        *[style*="hsl(38"],
-        *[style*="hsl(40"],
-        *[class*="orange"],
-        .orange,
-        [data-color="orange"] {
-            background-color: #B71C1C !important;
-            color: #B71C1C !important;
-            border-color: #B71C1C !important;
-            accent-color: #B71C1C !important;
-        }
-    }
-    
-    /* Also handle Gradio's dark theme class */
-    .dark *[style*="rgb(255, 165, 0)"],
-    .dark *[style*="rgb(255,165,0)"],
-    .dark *[style*="#ff8c00"],
-    .dark *[style*="#ffa500"],
-    .dark *[style*="orange"],
-    .dark *[style*="hsl(39"],
-    .dark *[style*="hsl(38"],
-    .dark *[style*="hsl(40"],
-    .dark *[class*="orange"],
-    .dark .orange,
-    .dark [data-color="orange"] {
-        background-color: #B71C1C !important;
-        color: #B71C1C !important;
-        border-color: #B71C1C !important;
-        accent-color: #B71C1C !important;
-    }
-    
-    /* Slider-specific orange override */
-    *[style*="rgb(255, 165, 0)"] input[type="range"],
-    *[style*="orange"] input[type="range"],
-    input[type="range"][style*="orange"],
-    input[type="range"][style*="rgb(255, 165, 0)"] {
-        accent-color: #000000 !important;
-    }
-    
-    /* Dark mode: Slider-specific orange override */
-    @media (prefers-color-scheme: dark) {
-        *[style*="rgb(255, 165, 0)"] input[type="range"],
-        *[style*="orange"] input[type="range"],
-        input[type="range"][style*="orange"],
-        input[type="range"][style*="rgb(255, 165, 0)"] {
-            accent-color: #B71C1C !important;
-        }
-    }
-    
-    /* Also handle Gradio's dark theme class for sliders */
-    .dark *[style*="rgb(255, 165, 0)"] input[type="range"],
-    .dark *[style*="orange"] input[type="range"],
-    .dark input[type="range"][style*="orange"],
-    .dark input[type="range"][style*="rgb(255, 165, 0)"] {
-        accent-color: #B71C1C !important;
-    }
-    
-    /* Orange elements to red for buttons only */
-    button[style*="orange"],
-    .gr-button[style*="orange"],
-    button[style*="rgb(255, 165, 0)"],
-    .gr-button[style*="rgb(255, 165, 0)"] {
-        background-color: #B71C1C !important;
-        border-color: #B71C1C !important;
-    }
-    
-    /* Force black on ALL accent colors */
-    * {
-        accent-color: #000000 !important;
-    }
-    
-    /* But allow red for buttons */
-    button, .gr-button, [role="button"] {
-        accent-color: #B71C1C !important;
-    }
-    
-    /* Fix Gradio settings modal alignment issues */
-    .gradio-container .settings-panel,
-    .gradio-container .modal,
-    .gradio-container .sidebar {
-        position: fixed !important;
-        top: 0 !important;
-        left: auto !important;
-        right: 0 !important;
-        z-index: 9999 !important;
-        background: white !important;
-        border: 1px solid #ccc !important;
-        box-shadow: 0 4px 6px rgba(0,0,0,0.1) !important;
-padding: 20px !important;
-    width: 400px !important;
-    max-height: 90vh !important;
-    overflow-y: auto !important;
-    font-family: Arial, sans-serif !important;
-    border-radius: 8px !important;
-    }
-    
-    </style>
-    """
-    
-    with gr.Blocks(title="FhirFlame: Real-Time Medical AI Processing & FHIR Generation", css=logo_css) as demo:
-        
-        # FhirFlame Official Logo Header - Using exact-sized SVG (450×150px)
-        gr.Image(
-            value="fhirflame_logo_450x150.svg",
-            type="filepath",
-            height="105px",
-            width="315px",
-            show_label=False,
-            show_download_button=False,
-            show_fullscreen_button=False,
-            show_share_button=False,
-            container=False,
-            interactive=False,
-            elem_classes=["fhirflame-logo-zero-padding"]
-        )
-                
-        # Subtitle below logo
+    root = Path(__file__).parent
+    logo = base64.b64encode((root / "fhirflame_logo_450x150.svg").read_bytes()).decode("ascii")
+    theme = gr.themes.Soft(
+        primary_hue="red", secondary_hue="zinc", neutral_hue="zinc",
+        font=["Segoe UI", "system-ui", "sans-serif"], font_mono=["Consolas", "monospace"]
+    ).set(
+        block_shadow="none", block_shadow_dark="none", block_radius="9px",
+        layout_gap="16px", block_label_padding="0",
+        block_label_background_fill="transparent", block_label_background_fill_dark="transparent",
+        block_label_text_color="#37373a", block_label_text_color_dark="#f4f4f5",
+        block_info_text_color="#56565d", block_info_text_color_dark="#b9b9c1",
+        block_background_fill_dark="#202023", body_background_fill_dark="#141416",
+        block_border_color="#dcdce1", block_border_color_dark="#39393f",
+        input_radius="7px", input_padding="10px 12px",
+        input_border_width="1px", input_border_width_dark="1px",
+        input_background_fill="#fafafb", input_background_fill_dark="#171719",
+        input_background_fill_focus="#fff", input_background_fill_focus_dark="#171719",
+        input_border_color="#cccdd2", input_border_color_dark="#47474e",
+        input_border_color_hover="#888991", input_border_color_hover_dark="#75757f",
+        input_border_color_focus="#b71c1c", input_border_color_focus_dark="#ff8989",
+        input_shadow_focus="0 0 0 3px #b71c1c17", input_shadow_focus_dark="0 0 0 3px #ff89891f",
+        button_transform_hover="none", button_transform_active="none",
+        checkbox_background_color_selected="#b71c1c", checkbox_background_color_selected_dark="#b71c1c",
+        checkbox_border_color_selected="#b71c1c", checkbox_border_color_selected_dark="#e35b5b",
+        color_accent_soft="#fcecec", color_accent_soft_dark="#482429",
+        body_background_fill="#f6f6f8", block_background_fill="#ffffff",
+    )
+    with gr.Blocks(
+        title="FhirFlame · Document processing and FHIR R4",
+        js=REVIEW_SHORTCUTS,
+        theme=theme, css=(root / "static" / "workspace.css").read_text(encoding="utf-8")
+    ) as demo:
         gr.HTML(f"""
-        <div class="fhirflame-subtitle">
-            <strong>Medical AI System Demonstration</strong><br>
-            <strong>Dockerized Healthcare AI Platform: Local/Cloud/Hybrid Deployment + Agent/MCP Server + FHIR R4/R5 + DICOM Processing + CodeLlama Integration</strong><br>
-            <span class="fhirflame-mvp-text">🚧 MVP/Prototype | Hackathon Submission</span>
-        </div>
-        """)
-        
+        <header class="ff-header">
+          <div class="ff-brand"><img src="data:image/svg+xml;base64,{logo}" alt="FhirFlame"></div>
+          <div class="ff-title">Document workspace</div>
+          <div class="ff-prototype">Prototype</div>
+          <div class="ff-warning">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/></svg>
+            Synthetic data only · No clinical use
+          </div>
+        </header>
+        """, padding=False)
+        access_password = gr.Textbox(
+            label="Demo access password",
+            placeholder="Enter the password you received",
+            type="password",
+            visible=False,
+            info="Required only after your personal demo limit is reached.",
+        )
+
         # Main tab container - all tabs at the same level
-        with gr.Tabs():
+        with gr.Tabs(elem_id="ff-tabs"):
             
+            create_review_tab(access_password)
             # Create all main tabs
             text_components = create_text_processing_tab(
                 process_text_only, cancel_current_task, get_dashboard_status,
@@ -725,14 +450,15 @@ padding: 20px !important;
             )
             
             # Heavy Workload Demo Tab
-            create_heavy_workload_tab()
+            if is_modal_available():
+                create_heavy_workload_tab()
             
             # Batch Processing Demo Tab - Need to create dashboard components first
-            with gr.Tab("🔄 Batch Processing Demo"):
+            with gr.Tab("Sample batch", elem_id="ff-batch"):
                 # Dashboard function is already set globally in create_medical_ui
                 
-                gr.Markdown("## 🔄 Real-Time Medical Batch Processing")
-                gr.Markdown("Demonstrates live batch processing of sample medical documents with real-time progress tracking (no OCR required)")
+                gr.Markdown("## Sample batch")
+                gr.Markdown("Run a batch of synthetic examples. Demo timings and counts may be simulated. Use Lab review to prepare a reviewed download.")
                 
                 with gr.Row():
                     with gr.Column():
@@ -758,12 +484,12 @@ padding: 20px !important;
                         )
                         
                         with gr.Row():
-                            start_demo_btn = gr.Button("🚀 Start Live Processing", variant="primary")
-                            stop_demo_btn = gr.Button("⏹️ Stop Processing", visible=False)
+                            start_demo_btn = gr.Button("Start sample batch", variant="primary")
+                            stop_demo_btn = gr.Button("Stop batch", visible=False)
                     
                     with gr.Column():
                         gr.Markdown("### Live Progress")
-                        batch_status = gr.Markdown("🔄 Ready to start batch processing")
+                        batch_status = gr.Markdown("Ready to start batch processing.")
                         
                         processing_log = gr.Textbox(
                             label="Processing Log",
@@ -780,15 +506,30 @@ padding: 20px !important;
                 status_timer = gr.Timer(value=1.0, active=False)
                 
                 # Connect event handlers with button state management
-                def start_processing_with_timer(batch_size, processing_type, enable_live_updates):
-                    result = start_live_processing(batch_size, processing_type, enable_live_updates)
-                    # Get dashboard updates
-                    
-                    # Activate timer for real-time updates
-                    return result + (gr.update(visible=True), gr.Timer(active=True),
+                def start_processing_with_timer(
+                    batch_size,
+                    processing_type,
+                    enable_live_updates,
+                    access_password_value,
+                    request: gr.Request,
+                ):
+                    user_id = get_user_id_from_request(request)
+                    _ensure_app_imports()
+                    result = start_live_processing(
+                        batch_size,
+                        processing_type,
+                        enable_live_updates,
+                        user_id=user_id,
+                        access_password=access_password_value,
+                    )
+                    password_required = result[0].startswith("🔒")
+                    started = bool(result[2])
+                    return result + (gr.update(visible=started),
+                                   gr.Timer(active=started),
                                    get_dashboard_status() if get_dashboard_status else "<p>Dashboard not available</p>",
                                    
-                                   get_dashboard_metrics() if get_dashboard_metrics else [])
+                                   get_dashboard_metrics() if get_dashboard_metrics else [],
+                                   gr.update(visible=password_required))
                 
                 def stop_processing_with_timer():
                     result = stop_processing()
@@ -806,21 +547,20 @@ padding: 20px !important;
             # Get processing queue and metrics from stats for batch processing integration
             processing_status = stats_components["processing_status"]
             metrics_display = stats_components["metrics_display"]
+            files_history_component = stats_components["files_history"]
             
             # Connect batch processing timer and buttons
-            files_history_component = stats_components["files_history"]
             status_timer.tick(
-                fn=update_batch_status_realtime,
-                outputs=[batch_status, processing_log, results_summary,
-                        processing_status, metrics_display,
-                        files_history_component]
+                fn=poll_sample_batch,
+                outputs=[batch_status, processing_log, results_summary, stop_demo_btn, status_timer],
+                show_progress="hidden",
             )
             
             start_demo_btn.click(
                 fn=start_processing_with_timer,
-                inputs=[batch_size, processing_type, enable_live_updates],
+                inputs=[batch_size, processing_type, enable_live_updates, access_password],
                 outputs=[batch_status, processing_log, results_summary, stop_demo_btn, status_timer,
-                        processing_status, metrics_display]
+                        processing_status, metrics_display, access_password]
             )
             
             stop_demo_btn.click(
@@ -829,94 +569,126 @@ padding: 20px !important;
                         processing_status, metrics_display]
             )
         
+        if rate_limiter.enabled:
+            gr.Markdown(
+                f"Demo limits · {rate_limiter.per_hour} requests per hour · {rate_limiter.per_day} per day · "
+                f"{rate_limiter.batch_per_hour} batch runs per hour",
+                elem_classes=["ff-caption", "ff-limits"],
+            )
+
         # Enhanced event handlers with button state management
-        def process_text_with_state(text_input, enable_fhir):
+        def process_text_with_state(text_input, enable_fhir, access_password_value, request: gr.Request):
             # Ensure dashboard functions are available
             _ensure_app_imports()
+            user_id = get_user_id_from_request(request)
             # Get core processing results (3 values)
-            status, entities, fhir_resources = process_text_only(text_input, enable_fhir)
-            # Return 7 values expected by Gradio outputs
+            status, entities, fhir_resources = process_text_only(
+                text_input,
+                enable_fhir,
+                user_id=user_id,
+                access_password=access_password_value,
+            )
+            password_required = status.startswith("🔒")
             return (
-                status, entities, fhir_resources,           # Core results (3)
+                draft_summary(status, entities, fhir_resources, enable_fhir), entities, fhir_resources,
                 get_dashboard_status(),                     # Dashboard status (1)
                 get_dashboard_metrics(),                    # Dashboard metrics (1)
                 get_jobs_history(),                         # Jobs history (1)
-                gr.update(visible=True)                     # Cancel button state (1)
+                gr.update(visible=not password_required),   # Clear results button state (1)
+                gr.update(visible=password_required),       # Password field state (1)
             )
 
-        def process_file_with_state(file_input, enable_mistral_ocr, enable_fhir):
+        def process_file_with_state(
+            file_input,
+            enable_mistral_ocr,
+            enable_fhir,
+            access_password_value,
+            request: gr.Request,
+        ):
             # Ensure dashboard functions are available
             _ensure_app_imports()
+            user_id = get_user_id_from_request(request)
             # Get core processing results (3 values) - pass mistral_ocr parameter
-            status, entities, fhir_resources = process_file_only(file_input, enable_mistral_ocr, enable_fhir)
-            # Return 7 values expected by Gradio outputs
+            status, entities, fhir_resources = process_file_only(
+                file_input,
+                enable_mistral_ocr,
+                enable_fhir,
+                user_id=user_id,
+                access_password=access_password_value,
+            )
+            password_required = status.startswith("🔒")
             return (
-                status, entities, fhir_resources,           # Core results (3)
+                draft_summary(status, entities, fhir_resources, enable_fhir, file_input), entities, fhir_resources,
                 get_dashboard_status(),                     # Dashboard status (1)
                 get_dashboard_metrics(),                    # Dashboard metrics (1)
                 get_jobs_history(),                         # Jobs history (1)
-                gr.update(visible=True)                     # Cancel button state (1)
+                gr.update(visible=not password_required),   # Clear results button state (1)
+                gr.update(visible=password_required),       # Password field state (1)
             )
 
-        def process_dicom_with_state(dicom_input):
+        def process_dicom_with_state(dicom_input, access_password_value, request: gr.Request):
             # Ensure dashboard functions are available
             _ensure_app_imports()
+            user_id = get_user_id_from_request(request)
             # Get core processing results (3 values)
-            status, analysis, fhir_imaging = process_dicom_only(dicom_input)
-            # Return 8 values expected by Gradio outputs
+            status, analysis, fhir_imaging = process_dicom_only(
+                dicom_input,
+                user_id=user_id,
+                access_password=access_password_value,
+            )
+            password_required = status.startswith("🔒")
             return (
-                status, analysis, fhir_imaging,             # Core results (3)
+                imaging_summary(status, analysis, fhir_imaging), analysis, fhir_imaging,
                 get_dashboard_status(),                     # Dashboard status (1)
                 
                 get_dashboard_metrics(),                    # Dashboard metrics (1)
                 get_jobs_history(),                         # Jobs history (1)
-                gr.update(visible=True)                     # Cancel button state (1)
+                gr.update(visible=not password_required),   # Clear results button state (1)
+                gr.update(visible=password_required),       # Password field state (1)
             )
 
         text_components["process_text_btn"].click(
             fn=process_text_with_state,
-            inputs=[text_components["text_input"], text_components["enable_fhir_text"]],
+            inputs=[text_components["text_input"], text_components["enable_fhir_text"], access_password],
             outputs=[text_components["text_status"], text_components["extracted_entities"],
                     text_components["fhir_resources"], processing_status,
-                    metrics_display, files_history_component, text_components["cancel_text_btn"]]
+                    metrics_display, files_history_component, text_components["cancel_text_btn"],
+                    access_password]
         )
         
         file_components["process_file_btn"].click(
             fn=process_file_with_state,
-            inputs=[file_components["file_input"], file_components["enable_mistral_ocr"], file_components["enable_fhir_file"]],
+            inputs=[file_components["file_input"], file_components["enable_mistral_ocr"],
+                    file_components["enable_fhir_file"], access_password],
             outputs=[file_components["file_status"], file_components["file_entities"],
                     file_components["file_fhir"], processing_status,
-                    metrics_display, files_history_component, file_components["cancel_file_btn"]]
+                    metrics_display, files_history_component, file_components["cancel_file_btn"],
+                    access_password]
         )
         
         dicom_components["process_dicom_btn"].click(
             fn=process_dicom_with_state,
-            inputs=[dicom_components["dicom_input"]],
+            inputs=[dicom_components["dicom_input"], access_password],
             outputs=[dicom_components["dicom_status"], dicom_components["dicom_analysis"],
                     dicom_components["dicom_fhir"], processing_status,
-                    metrics_display, files_history_component, dicom_components["cancel_dicom_btn"]]
+                    metrics_display, files_history_component, dicom_components["cancel_dicom_btn"],
+                    access_password]
         )
 
-        # Cancel button event handlers - properly interrupt processing and reset state
+        # Clear completed outputs without affecting other requests
         def cancel_text_task():
-            # Force stop current processing and reset state
-            status = cancel_current_task("text_task")
             # Return ready state and clear results
-            ready_status = "🔄 Processing cancelled. Ready for next text analysis."
+            ready_status = "Cleared. Ready for next text analysis."
             return ready_status, {}, {}, get_dashboard_status(), get_dashboard_metrics(), get_jobs_history(), gr.update(visible=False)
 
         def cancel_file_task():
-            # Force stop current processing and reset state
-            status = cancel_current_task("file_task")
             # Return ready state and clear results
-            ready_status = "🔄 Processing cancelled. Ready for next document upload."
+            ready_status = "Cleared. Ready for next document upload."
             return ready_status, {}, {}, get_dashboard_status(), get_dashboard_metrics(), get_jobs_history(), gr.update(visible=False)
 
         def cancel_dicom_task():
-            # Force stop current processing and reset state
-            status = cancel_current_task("dicom_task")
             # Return ready state and clear results
-            ready_status = "🔄 Processing cancelled. Ready for next DICOM analysis."
+            ready_status = "Cleared. Ready for next DICOM analysis."
             return ready_status, {}, {}, get_dashboard_status(), get_dashboard_metrics(), get_jobs_history(), gr.update(visible=False)
         
         text_components["cancel_text_btn"].click(
@@ -958,7 +730,7 @@ padding: 20px !important;
 
 # Helper functions for demos
 def start_heavy_workload():
-    """Start the heavy workload demo with real Modal container scaling"""
+    """Run the container scaling simulation."""
     import asyncio
     
     try:
@@ -1073,9 +845,21 @@ def refresh_demo_data():
         error_data = [["Error", f"Failed to refresh: {str(e)}"]]
         return [], error_data, None
 
-def start_live_processing(batch_size, processing_type, enable_live_updates):
-    """Start live batch processing with real progress tracking"""
+def start_live_processing(
+    batch_size,
+    processing_type,
+    enable_live_updates,
+    user_id=None,
+    access_password=None,
+):
+    """Start the sample batch without adding simulated jobs to the saved history."""
     try:
+        rate_limit_error = enforce_rate_limit(
+            user_id, action="batch", access_password=access_password
+        )
+        if rate_limit_error:
+            return rate_limit_error, "", {}
+
         # Update main dashboard too
         
         # Map sample file categories to workflow types (no OCR used)
@@ -1095,8 +879,6 @@ def start_live_processing(batch_size, processing_type, enable_live_updates):
         )
         
         if success:
-            # Update main dashboard to show batch processing activity
-            dashboard_state["active_tasks"] += 1
             dashboard_state["last_update"] = f"Batch processing started: {batch_size} sample documents"
             
             status = f"🔄 **Processing Started**\nBatch Size: {batch_size}\nSample Category: {processing_type}\nWorkflow: {workflow_type}"
@@ -1125,9 +907,6 @@ def stop_processing():
         # Get final status
         final_status = batch_processor.get_status()
         
-        # Update main dashboard when stopping
-        if dashboard_state["active_tasks"] > 0:
-            dashboard_state["active_tasks"] -= 1
         
         current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         
@@ -1143,109 +922,33 @@ def stop_processing():
     except Exception as e:
         return f"❌ Error stopping processing: {str(e)}", ""
 
-# Global state tracking to prevent UI blinking/flashing
-_last_dashboard_state = {}
-_last_batch_status = {}
-_batch_completion_processed = False  # Track if we've already processed completion
+def poll_sample_batch():
+    """Each tab must receive its own final result before its timer stops."""
+    status = batch_processor.get_status()
+    active = status["status"] == "processing"
+    return (*update_batch_status_realtime(status), gr.update(visible=active), gr.update(active=active))
 
-def update_batch_status_realtime():
-    """Real-time status updates for batch processing - called by timer"""
+
+def update_batch_status_realtime(status=None):
+    """Render the synthetic run independently of the saved job history."""
     try:
-        
-        status = batch_processor.get_status()
-        
-        # Track current state to prevent unnecessary updates and blinking
-        global _last_dashboard_state, _last_batch_status, _batch_completion_processed
-        
-        # If batch is completed and we've already processed it, stop all updates
-        if status["status"] == "completed" and _batch_completion_processed:
-            return (
-                gr.update(),  # batch_status - no update
-                gr.update(),  # processing_log - no update
-                gr.update(),  # results_summary - no update
-                gr.update(),  # processing_status - no update
-                gr.update(),  # metrics_display - no update
-                gr.update()   # files_history - no update
-            )
-        current_dashboard_state = {
-            'total_files': dashboard_state.get('total_files', 0),
-            'successful_files': dashboard_state.get('successful_files', 0),
-            'failed_files': dashboard_state.get('failed_files', 0),
-            'active_tasks': dashboard_state.get('active_tasks', 0),
-            'last_update': dashboard_state.get('last_update', 'Never')
-        }
-        
-        current_batch_state = {
-            'status': status.get('status', 'ready'),
-            'processed': status.get('processed', 0),
-            'total': status.get('total', 0),
-            'elapsed_time': status.get('elapsed_time', 0)
-        }
-        
-        # Check if dashboard state has changed
-        dashboard_changed = current_dashboard_state != _last_dashboard_state
-        batch_changed = current_batch_state != _last_batch_status
-        
-        # Update tracking state
-        _last_dashboard_state = current_dashboard_state.copy()
-        _last_batch_status = current_batch_state.copy()
-        
-        # Mark completion as processed to prevent repeated updates
-        if status["status"] == "completed":
-            _last_batch_status['completion_processed'] = True
-        
+        if status is None:
+            status = batch_processor.get_status()
         if status["status"] == "ready":
-            # Reset completion flag for new batch
-            _batch_completion_processed = False
-            return (
-                "🔄 Ready to start batch processing",
-                "",
-                create_empty_results_summary(),
-                get_dashboard_status() if get_dashboard_status else "<p>Dashboard not available</p>",
-                
-                get_dashboard_metrics() if get_dashboard_metrics else [],
-                get_jobs_history() if get_jobs_history else []
-            )
-            
+            return "Ready to start batch processing.", "", create_empty_results_summary()
+
         elif status["status"] == "processing":
-            # Update main dashboard with current progress
             processed_docs = status['processed']
             total_docs = status['total']
-            
-            # Add newly completed documents to dashboard in real-time
-            results = status.get('results', [])
-            if results and _add_file_to_dashboard:
-                # Check if there are new completed documents since last update
-                completed_count = len([r for r in results if r.get('status') == 'completed'])
-                dashboard_processed = dashboard_state.get('batch_processed_count', 0)
-                
-                # Add new completed documents to dashboard
-                if completed_count > dashboard_processed:
-                    for i in range(dashboard_processed, completed_count):
-                        if i < len(results):
-                            result = results[i]
-                            sample_category = status.get('current_workflow', 'Sample Document')
-                            processing_time = result.get('processing_time', 0)
-                            _add_file_to_dashboard(
-                                filename=f"Batch Document {i+1}",
-                                file_type=f"{sample_category} (Batch)",
-                                success=True,
-                                processing_time=f"{processing_time:.2f}s",
-                                error=None
-                            )
-                    dashboard_state['batch_processed_count'] = completed_count
-            
-            # Update dashboard state to show batch processing activity
-            dashboard_state["last_update"] = f"Batch processing: {processed_docs}/{total_docs} documents"
-            
+
             # Calculate progress
             progress_percent = (processed_docs / total_docs) * 100
-            
+
             # Create progress bar HTML
             progress_html = f"""
             <div style="margin: 10px 0;">
-                <div style="background: #f0f0f0; border-radius: 10px; overflow: hidden;">
-                    <div style="background: linear-gradient(90deg, #4CAF50, #2196F3);
+                <div style="background: var(--ff-hover); border-radius: 6px; overflow: hidden;">
+                    <div style="background: #b71c1c;
                                 height: 20px; width: {progress_percent}%;
                                 display: flex; align-items: center; justify-content: center;
                                 color: white; font-weight: bold;">
@@ -1254,7 +957,7 @@ def update_batch_status_realtime():
                 </div>
             </div>
             """
-            
+
             # Enhanced status text
             current_step_desc = status.get('current_step_description', 'Processing...')
             status_text = f"""
@@ -1265,36 +968,36 @@ def update_batch_status_realtime():
             **Elapsed:** {status['elapsed_time']:.1f}s
             **Estimated Remaining:** {status['estimated_remaining']:.1f}s
             """
-            
+
             # Build clean processing log - remove duplicates and show only key milestones
             log_entries = []
             processing_log = status.get('processing_log', [])
-            
+
             # Group log entries by document and show only completion status
             doc_status = {}
             for log_entry in processing_log:
                 doc_num = log_entry.get('document', 0)
                 step = log_entry.get('step', '')
                 message = log_entry.get('message', '')
-                
+
                 # Only keep completion messages and avoid duplicates
                 if 'completed' in step or 'Document' in message and 'completed' in message:
                     doc_status[doc_num] = f"📄 Doc {doc_num}: {message}"
                 elif doc_num not in doc_status and ('processing' in step or 'Processing' in message):
                     doc_status[doc_num] = f"📄 Doc {doc_num}: Processing..."
-            
+
             # Show last 6 documents progress
             recent_docs = sorted(doc_status.keys())[-6:]
             for doc_num in recent_docs:
                 log_entries.append(doc_status[doc_num])
-            
+
             log_text = "\n".join(log_entries) if log_entries else "Starting batch processing..."
-            
+
             # Calculate metrics from results
             results = status.get('results', [])
             total_entities = sum(len(result.get('entities', [])) for result in results)
             total_fhir = sum(1 for result in results if result.get('fhir_bundle_generated', False))
-            
+
             results_summary = {
                 "total_documents": status['total'],
                 "processed": status['processed'],
@@ -1304,98 +1007,36 @@ def update_batch_status_realtime():
                 "avg_time_per_doc": f"{status['elapsed_time']/status['processed']:.1f}s" if status['processed'] > 0 else "0s",
                 "documents_per_second": f"{status['processed']/status['elapsed_time']:.2f}" if status['elapsed_time'] > 0 else "0"
             }
-            
-            # Return with dashboard updates
-            return (status_text, log_text, results_summary,
-                   get_dashboard_status() if get_dashboard_status else "<p>Dashboard not available</p>",
-                   
-                   get_dashboard_metrics() if get_dashboard_metrics else [],
-                   get_jobs_history() if get_jobs_history else [])
-            
+
+            return status_text, log_text, results_summary
+
         elif status["status"] == "completed":
-            # Mark completion as processed to stop future updates
-            _batch_completion_processed = True
-            
-            # Processing completed - add all processed documents to main dashboard
+            # Keep sample results separate from saved text, file and imaging jobs.
             results = status.get('results', [])
             total_entities = sum(len(result.get('entities', [])) for result in results)
             total_fhir = sum(1 for result in results if result.get('fhir_bundle_generated', False))
-            
-            # Add each processed document to the main dashboard
-            import datetime
-            current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            
-            # Ensure we have the add_file_to_dashboard function
-            try:
-                from app import add_file_to_dashboard
-                for i, result in enumerate(results):
-                    doc_id = result.get('document_id', f'batch_doc_{i+1}')
-                    entities_count = len(result.get('entities', []))
-                    processing_time = result.get('processing_time', 0)
-                    fhir_generated = result.get('fhir_bundle_generated', False)
-                    
-                    # Add to dashboard as individual file - this will update all counters automatically
-                    sample_category = status.get('processing_type', 'Batch Demo Document')
-                    add_file_to_dashboard(
-                        filename=f"Batch Document {i+1}",
-                        file_type=f"{sample_category}",
-                        success=True,
-                        processing_time=f"{processing_time:.2f}s",
-                        error=None,
-                        entities_found=entities_count
-                    )
-            except Exception as e:
-                print(f"Error adding batch files to dashboard: {e}")
-            
-            # Update final dashboard state
-            if dashboard_state["active_tasks"] > 0:
-                dashboard_state["active_tasks"] -= 1
-            dashboard_state["last_update"] = f"Batch completed: {status['processed']} documents at {current_time}"
-            
-            completion_text = f"""
-            ✅ **Processing Completed Successfully!**
-            
-            📊 **Final Results:**
-            - **Documents Processed:** {status['processed']}/{status['total']}
-            - **Total Processing Time:** {status['total_time']:.2f}s
-            - **Average Time per Document:** {status['total_time']/status['processed']:.2f}s
-            - **Documents per Second:** {status['processed']/status['total_time']:.2f}
-            - **Total Entities Extracted:** {total_entities}
-            - **FHIR Resources Generated:** {total_fhir}
-            
-            🎉 **All documents added to File Processing Dashboard!**
-            """
-            
+
+            completion_text = (
+                f"**Sample batch complete** · {status['processed']} of {status['total']} documents\n\n"
+                f"Extracted mentions · {total_entities}  \nDraft bundles · {total_fhir}\n\n"
+                "Sample counts and timings may be simulated. Saved job totals exclude this batch."
+            )
+
             final_results = {
                 "total_documents": status['total'],
                 "processed": status['processed'],
                 "entities_extracted": total_entities,
                 "fhir_resources_generated": total_fhir,
                 "processing_time": f"{status['total_time']:.1f}s",
-                "avg_time_per_doc": f"{status['total_time']/status['processed']:.1f}s",
-                "documents_per_second": f"{status['processed']/status['total_time']:.2f}"
+                "avg_time_per_doc": f"{status['total_time']/status['processed']:.1f}s" if status["processed"] else "0s",
+                "documents_per_second": f"{status['processed']/status['total_time']:.2f}" if status["total_time"] else "0"
             }
-            
-            # Return with dashboard updates
-            return (completion_text, "🎉 All documents processed successfully!", final_results,
-                   get_dashboard_status() if get_dashboard_status else "<p>Dashboard not available</p>",
-                   
-                   get_dashboard_metrics() if get_dashboard_metrics else [],
-                   get_jobs_history() if get_jobs_history else [])
-            
-        else:  # cancelled or error
-            return (f"⚠️ Processing {status['status']}", status.get('message', ''), create_empty_results_summary(),
-                   get_dashboard_status() if get_dashboard_status else "<p>Dashboard not available</p>",
-                   
-                   get_dashboard_metrics() if get_dashboard_metrics else [],
-                   get_jobs_history() if get_jobs_history else [])
-            
+
+            return completion_text, "Sample batch finished.", final_results
+
+        return f"Processing {status['status']}", status.get('message', ''), create_empty_results_summary()
     except Exception as e:
-        return (f"❌ Status update error: {str(e)}", "", create_empty_results_summary(),
-               get_dashboard_status() if get_dashboard_status else "<p>Dashboard not available</p>",
-               
-               get_dashboard_metrics() if get_dashboard_metrics else [],
-               get_jobs_history() if get_jobs_history else [])
+        return f"Status update error: {e}", "", create_empty_results_summary()
 
 def create_empty_results_summary():
     """Create empty results summary"""
@@ -1485,7 +1126,7 @@ def get_batch_processing_status():
                 "avg_time_per_doc": f"{status['elapsed_time']/status['processed']:.1f}s" if status['processed'] > 0 else "0s"
             }
             
-            log_cancelled = f"Processing cancelled by user after {status['elapsed_time']:.1f}s\nPartial results: {status['processed']} documents processed\nExtracted {total_entities} medical entities\nGenerated {total_fhir} FHIR resources\n"
+            log_cancelled = f"Processing cancelled by user after {status['elapsed_time']:.1f}s\nPartial results: {status['processed']} documents processed\nExtracted {total_entities} medical entities\nGenerated {total_fhir} draft bundles\n"
             
             return cancelled_text, log_cancelled, partial_results
             
@@ -1506,7 +1147,7 @@ def get_batch_processing_status():
                 "avg_time_per_doc": f"{status['total_time']/status['processed']:.2f}s" if status['processed'] > 0 else "0s"
             }
             
-            log_final = f"✅ Batch processing completed successfully!\nProcessed {status['processed']} documents in {status['total_time']:.2f}s\nExtracted {total_entities} medical entities\nGenerated {total_fhir} FHIR resources\nAverage processing time: {status['total_time']/status['processed']:.2f}s per document\n"
+            log_final = f"✅ Batch processing completed successfully!\nProcessed {status['processed']} documents in {status['total_time']:.2f}s\nExtracted {total_entities} medical entities\nGenerated {total_fhir} draft bundles\nAverage processing time: {status['total_time']/status['processed']:.2f}s per document\n"
             
             return completed_text, log_final, final_results
             

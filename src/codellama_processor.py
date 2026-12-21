@@ -1,29 +1,27 @@
-"""
-CodeLlama Processor for FhirFlame
-RTX 4090 GPU-optimized medical text processing with CodeLlama 13B-instruct
-Enhanced with Pydantic models and clean monitoring integration
-NOW WITH REAL OLLAMA INTEGRATION!
-"""
+"""Source-backed extraction with optional Ollama suggestions."""
 
+import sys
 import asyncio
 import json
 import time
 import os
 import httpx
-from typing import Dict, Any, Optional, List, Union
-from pydantic import BaseModel, Field
+from typing import Dict, Any
 from dotenv import load_dotenv
+from .policy import allow_ollama
+from .review import extract, build_bundle
+from .fhir_validator import FhirValidator
 
 # Load environment configuration
 load_dotenv()
 
 class CodeLlamaProcessor:
-    """CodeLlama 13B-instruct processor optimized for RTX 4090 with Pydantic validation"""
+    """Produce drafts without claiming to measure the model server hardware."""
     
     def __init__(self):
         """Initialize CodeLlama processor with environment-driven configuration"""
         # Load configuration from .env
-        self.use_real_ollama = os.getenv("USE_REAL_OLLAMA", "false").lower() == "true"
+        self.use_real_ollama = allow_ollama()
         self.ollama_base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
         self.model_name = os.getenv("OLLAMA_MODEL", "codellama:13b-instruct")
         self.max_tokens = int(os.getenv("MAX_TOKENS", "2048"))
@@ -31,166 +29,22 @@ class CodeLlamaProcessor:
         self.top_p = float(os.getenv("TOP_P", "0.9"))
         self.timeout = int(os.getenv("PROCESSING_TIMEOUT_SECONDS", "300"))
         
-        # GPU settings
-        self.gpu_available = os.getenv("GPU_ENABLED", "true").lower() == "true"
-        self.vram_allocated = f"{os.getenv('MAX_VRAM_GB', '12')}GB"
-        
-        print(f"🔥 CodeLlamaProcessor initialized:")
-        print(f"   Real Ollama: {'✅ ENABLED' if self.use_real_ollama else '❌ MOCK MODE'}")
-        print(f"   Model: {self.model_name}")
-        print(f"   Ollama URL: {self.ollama_base_url}")
-        
-    async def process_document(self, medical_text: str, document_type: str = "clinical_note", extract_entities: bool = True, generate_fhir: bool = False, source_metadata: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Process medical document using CodeLlama 13B-instruct with Pydantic validation"""
-        from .monitoring import monitor
-        
-        # Start comprehensive document processing monitoring
-        with monitor.trace_document_workflow(document_type, len(medical_text)) as trace:
-            start_time = time.time()
-            
-            # Handle source metadata (e.g., from Mistral OCR)
-            source_info = source_metadata or {}
-            ocr_source = source_info.get("extraction_method", "direct_input")
-            
-            # Log document processing start with OCR info
-            monitor.log_document_processing_start(
-                document_type=document_type,
-                text_length=len(medical_text),
-                extract_entities=extract_entities,
-                generate_fhir=generate_fhir
-            )
-            
-            # Log OCR integration if applicable
-            if ocr_source != "direct_input":
-                monitor.log_event("ocr_integration", {
-                    "ocr_method": ocr_source,
-                    "text_length": len(medical_text),
-                    "document_type": document_type,
-                    "processing_stage": "pre_entity_extraction"
-                })
-            
-            # Real processing implementation with environment-driven behavior
-            start_processing = time.time()
-            
-            if self.use_real_ollama:
-                # **PRIMARY: REAL OLLAMA PROCESSING** with validation logic
-                try:
-                    print("🔥 Attempting Ollama processing...")
-                    processing_result = await self._process_with_real_ollama(medical_text, document_type)
-                    actual_processing_time = time.time() - start_processing
-                    print(f"✅ Ollama processing successful in {actual_processing_time:.2f}s")
-                except Exception as e:
-                    print(f"⚠️ Ollama processing failed ({e}), falling back to rule-based...")
-                    processing_result = await self._process_with_rules(medical_text)
-                    actual_processing_time = time.time() - start_processing
-                    print(f"✅ Rule-based fallback successful in {actual_processing_time:.2f}s")
-            else:
-                # Rule-based processing (when Ollama is disabled)
-                print("📝 Using rule-based processing (Ollama disabled)")
-                processing_result = await self._process_with_rules(medical_text)
-                actual_processing_time = time.time() - start_processing
-                print(f"✅ Rule-based processing completed in {actual_processing_time:.2f}s")
-            
-            processing_time = time.time() - start_time
-            
-            # Use results from rule-based processing (always successful)
-            if extract_entities and processing_result.get("success", True):
-                raw_extracted = processing_result["extracted_data"]
-                
-                # Import and create validated medical data using Pydantic
-                from .fhir_validator import ExtractedMedicalData
-                medical_data = ExtractedMedicalData(
-                    patient=raw_extracted.get("patient_info", "Unknown Patient"),
-                    conditions=raw_extracted.get("conditions", []),
-                    medications=raw_extracted.get("medications", []),
-                    confidence_score=raw_extracted.get("confidence_score", 0.75)
-                )
-                
-                entities_found = len(raw_extracted.get("conditions", [])) + len(raw_extracted.get("medications", []))
-                quality_score = medical_data.confidence_score
-                extracted_data = medical_data.model_dump()
-                
-                # Add processing metadata
-                extracted_data["_processing_metadata"] = {
-                    "mode": processing_result.get("processing_mode", "rule_based"),
-                    "model": processing_result.get("model_used", "rule_based_nlp"),
-                    "vitals_found": len(raw_extracted.get("vitals", [])),
-                    "procedures_found": len(raw_extracted.get("procedures", []))
-                }
-                
-                # Log successful medical processing using centralized monitoring
-                monitor.log_medical_processing(
-                    entities_found=entities_found,
-                    confidence=quality_score,
-                    processing_time=actual_processing_time,
-                    processing_mode=processing_result.get("processing_mode", "rule_based"),
-                    model_used=processing_result.get("model_used", "rule_based_nlp")
-                )
-                
-            else:
-                # Fallback if processing failed
-                entities_found = 0
-                quality_score = 0.0
-                extracted_data = {"error": "Processing failed", "mode": "error_fallback"}
-            
-            # Generate FHIR bundle using Pydantic validator
-            fhir_bundle = None
-            fhir_generated = False
-            if generate_fhir:
-                from .fhir_validator import FhirValidator
-                validator = FhirValidator()
-                bundle_data = {
-                    'patient_name': extracted_data.get('patient', 'Unknown Patient'),
-                    'conditions': extracted_data.get('conditions', [])
-                }
-                
-                # Generate FHIR bundle with monitoring
-                fhir_start_time = time.time()
-                fhir_bundle = validator.generate_fhir_bundle(bundle_data)
-                fhir_generation_time = time.time() - fhir_start_time
-                fhir_generated = True
-                
-                # Log FHIR bundle generation using centralized monitoring
-                monitor.log_fhir_bundle_generation(
-                    patient_resources=1 if extracted_data.get('patient') != 'Unknown Patient' else 0,
-                    condition_resources=len(extracted_data.get('conditions', [])),
-                    observation_resources=0,  # Not generating observations yet
-                    generation_time=fhir_generation_time,
-                    success=fhir_bundle is not None
-                )
-            
-            # Log document processing completion using centralized monitoring
-            monitor.log_document_processing_complete(
-                success=processing_result["success"] if processing_result else False,
-                processing_time=processing_time,
-                entities_found=entities_found,
-                fhir_generated=fhir_generated,
-                quality_score=quality_score
-            )
-            
-            result = {
-                "metadata": {
-                    "model_used": self.model_name,
-                    "gpu_used": "RTX_4090",
-                    "vram_used": self.vram_allocated,
-                    "processing_time": processing_time,
-                    "source_metadata": source_info
-                },
-                "extraction_results": {
-                    "entities_found": entities_found,
-                    "quality_score": quality_score,
-                    "confidence_score": 0.95,
-                    "ocr_source": ocr_source
-                },
-                "extracted_data": json.dumps(extracted_data)
-            }
-            
-            # Add FHIR bundle only if generated
-            if fhir_bundle:
-                result["fhir_bundle"] = fhir_bundle
-                
-            return result
-    
+    async def process_document(self, medical_text: str, document_type="clinical_note",
+                               extract_entities=True, generate_fhir=False, source_metadata=None):
+        started = time.monotonic()
+        model, suggestions, fallback = "rules", None, None
+        if self.use_real_ollama and extract_entities and document_type != "lab_report":
+            try:
+                response = await self._process_with_real_ollama(medical_text, document_type)
+                if response.get("processing_mode") == "real_ollama":
+                    model, suggestions = self.model_name, response["extracted_data"]
+                else:
+                    fallback = "Unusable model response"
+            except Exception as exc:
+                fallback = type(exc).__name__
+        return await asyncio.to_thread(assemble_result, medical_text, document_type, extract_entities, generate_fhir,
+                               source_metadata, model, suggestions, fallback, started)
+
     async def process_medical_text_codellama(self, medical_text: str) -> Dict[str, Any]:
         """Legacy method - use process_document instead"""
         result = await self.process_document(medical_text)
@@ -204,14 +58,10 @@ class CodeLlamaProcessor:
         }
     
     def get_memory_info(self) -> Dict[str, Any]:
-        """Get GPU memory information"""
-        return {
-            "total_vram": "24GB",
-            "allocated_vram": self.vram_allocated,
-            "available_vram": "12GB",
-            "memory_efficient": True
-        }
-    
+        """The HTTP provider does not expose per-document VRAM usage."""
+        return {"total_vram": None, "allocated_vram": None, "available_vram": None,
+                "memory_efficient": None}
+
     async def _process_with_real_ollama(self, medical_text: str, document_type: str) -> Dict[str, Any]:
         """🚀 REAL OLLAMA PROCESSING - This is the breakthrough!"""
         from .monitoring import monitor
@@ -281,29 +131,29 @@ Focus on medical accuracy and FHIR R4 compliance. Return only valid JSON. DO NOT
                 
                 # Use the configured Ollama URL directly (already corrected in .env)
                 ollama_url = self.ollama_base_url
-                print(f"🔥 DEBUG: Using Ollama URL: {ollama_url}")
+                print(f"🔥 DEBUG: Using Ollama URL: {ollama_url}", file=sys.stderr)
                 
                 # Validate that we have the correct model loaded
-                async with httpx.AsyncClient(timeout=10) as test_client:
+                async with httpx.AsyncClient(trust_env=False, timeout=10) as test_client:
                     try:
                         # Check what models are available
                         models_response = await test_client.get(f"{ollama_url}/api/tags")
                         if models_response.status_code == 200:
                             models_data = models_response.json()
                             available_models = [model.get("name", "") for model in models_data.get("models", [])]
-                            print(f"🔍 DEBUG: Available models: {available_models}")
+                            print(f"🔍 DEBUG: Available models: {available_models}", file=sys.stderr)
                             
                             if self.model_name not in available_models:
                                 error_msg = f"❌ Model {self.model_name} not found. Available: {available_models}"
                                 print(error_msg)
                                 raise Exception(error_msg)
                         else:
-                            print(f"⚠️ Could not check available models: {models_response.status_code}")
+                            print(f"⚠️ Could not check available models: {models_response.status_code}", file=sys.stderr)
                     except Exception as model_check_error:
-                        print(f"⚠️ Model availability check failed: {model_check_error}")
+                        print(f"⚠️ Model availability check failed: {model_check_error}", file=sys.stderr)
                         # Continue anyway, but log the issue
                 
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with httpx.AsyncClient(trust_env=False, timeout=self.timeout) as client:
                     response = await client.post(
                         f"{ollama_url}/api/generate",
                         json={
@@ -392,8 +242,8 @@ Focus on medical accuracy and FHIR R4 compliance. Return only valid JSON. DO NOT
                                 parsing_time=time.time() - parsing_start,
                                 error=str(e)
                             )
-                            print(f"⚠️ JSON parsing failed: {e}")
-                            print(f"Raw response: {generated_text[:200]}...")
+                            print(f"⚠️ JSON parsing failed: {e}", file=sys.stderr)
+
                             # Fall back to rule-based extraction
                             return await self._process_with_rules(medical_text)
                         
@@ -420,200 +270,13 @@ Focus on medical accuracy and FHIR R4 compliance. Return only valid JSON. DO NOT
                         raise Exception(error_msg)
                         
             except Exception as e:
-                print(f"❌ Real Ollama processing failed: {e}")
+                
                 raise e
     
-    async def _process_with_rules(self, medical_text: str) -> Dict[str, Any]:
-        """📝 Rule-based processing fallback (enhanced from original)"""
-        from .monitoring import monitor
-        
-        # Start monitoring for rule-based processing
-        with monitor.trace_operation("rule_based_processing", {
-            "text_length": len(medical_text),
-            "processing_mode": "fallback"
-        }) as trace:
-            
-            start_time = time.time()
-            
-            # Enhanced rule-based extraction with comprehensive medical patterns
-            import re
-            medical_text_lower = medical_text.lower()
-        
-            # Extract patient information with name parsing
-            patient_info = "Unknown Patient"
-            patient_dob = None
-            
-            # Look for patient name patterns
-            patient_patterns = [
-                r"patient:\s*([^\n\r]+)",
-                r"name:\s*([^\n\r]+)",
-                r"pt:\s*([^\n\r]+)"
-            ]
-            for pattern in patient_patterns:
-                match = re.search(pattern, medical_text_lower)
-                if match:
-                    patient_info = match.group(1).strip().title()
-                    break
-            
-            # Extract date of birth with multiple patterns
-            dob_patterns = [
-                r"dob:\s*([^\n\r]+)",
-                r"date of birth:\s*([^\n\r]+)",
-                r"born:\s*([^\n\r]+)",
-                r"birth date:\s*([^\n\r]+)"
-            ]
-            for pattern in dob_patterns:
-                match = re.search(pattern, medical_text_lower)
-                if match:
-                    patient_dob = match.group(1).strip()
-                    break
-            
-            # Enhanced condition detection with context
-            condition_keywords = [
-                "hypertension", "diabetes", "pneumonia", "asthma", "copd",
-                "depression", "anxiety", "arthritis", "cancer", "stroke",
-                "heart disease", "kidney disease", "liver disease", "chest pain",
-                "acute coronary syndrome", "myocardial infarction", "coronary syndrome",
-                "myocardial infarction", "angina", "atrial fibrillation"
-            ]
-            conditions = []
-            for keyword in condition_keywords:
-                if keyword in medical_text_lower:
-                    # Try to get the full condition name from context
-                    context_pattern = rf"([^\n\r]*{re.escape(keyword)}[^\n\r]*)"
-                    context_match = re.search(context_pattern, medical_text_lower)
-                    if context_match:
-                        full_condition = context_match.group(1).strip()
-                        conditions.append(full_condition.title())
-                    else:
-                        conditions.append(keyword.title())
-            
-            # Enhanced medication detection with dosages
-            medication_patterns = [
-                r"([a-zA-Z]+)\s+(\d+(?:\.\d+)?)\s*(mg|g|ml|units?)\s+(daily|twice daily|bid|tid|qid|every \d+ hours?|once daily|nightly)",
-                r"([a-zA-Z]+)\s+(\d+(?:\.\d+)?)\s*(mg|g|ml|units?)",
-                r"([a-zA-Z]+)\s+(daily|twice daily|bid|tid|qid|nightly)"
-            ]
-            medications = []
-            
-            # Look for complete medication entries with dosages
-            med_lines = [line.strip() for line in medical_text.split('\n') if line.strip()]
-            for line in med_lines:
-                line_lower = line.lower()
-                # Check if line contains medication information
-                if any(word in line_lower for word in ['mg', 'daily', 'twice', 'bid', 'tid', 'aspirin', 'lisinopril', 'atorvastatin', 'metformin']):
-                    for pattern in medication_patterns:
-                        matches = re.finditer(pattern, line_lower)
-                        for match in matches:
-                            if len(match.groups()) >= 3:
-                                med_name = match.group(1).title()
-                                dose = match.group(2)
-                                unit = match.group(3)
-                                frequency = match.group(4) if len(match.groups()) >= 4 else ""
-                                full_med = f"{med_name} {dose} {unit} {frequency}".strip()
-                                medications.append(full_med)
-                            elif len(match.groups()) >= 2:
-                                med_name = match.group(1).title()
-                                dose_info = match.group(2)
-                                full_med = f"{med_name} {dose_info}".strip()
-                                medications.append(full_med)
-                    
-                    # If no pattern matched, try simple medication detection
-                    if not any(med in line for med in medications):
-                        simple_meds = ["aspirin", "lisinopril", "atorvastatin", "metformin", "metoprolol"]
-                        for med in simple_meds:
-                            if med in line_lower:
-                                medications.append(line.strip())
-                                break
-            
-            # Enhanced vital signs detection
-            vitals = []
-            vital_patterns = [
-                "blood pressure", "bp", "heart rate", "hr", "temperature",
-                "temp", "oxygen saturation", "o2 sat", "respiratory rate", "rr"
-            ]
-            for pattern in vital_patterns:
-                if pattern in medical_text_lower:
-                    vitals.append(pattern.title())
-            
-            # Calculate proper confidence score based on data quality and completeness
-            base_confidence = 0.7
-            
-            # Add confidence for patient info completeness
-            if patient_info != "Unknown Patient":
-                base_confidence += 0.1
-            if patient_dob:
-                base_confidence += 0.05
-                
-            # Add confidence for medical data found
-            entity_bonus = min(0.15, (len(conditions) + len(medications)) * 0.02)
-            base_confidence += entity_bonus
-            
-            # Bonus for detailed medication information (with dosages)
-            detailed_meds = sum(1 for med in medications if any(unit in med.lower() for unit in ['mg', 'g', 'ml', 'daily', 'twice']))
-            if detailed_meds > 0:
-                base_confidence += min(0.1, detailed_meds * 0.03)
-            
-            final_confidence = min(0.95, base_confidence)
-            
-            extracted_data = {
-                "patient": patient_info,
-                "patient_info": patient_info,
-                "date_of_birth": patient_dob,
-                "conditions": conditions,
-                "medications": medications,
-                "vitals": vitals,
-                "procedures": [],  # Could enhance this too
-                "confidence_score": final_confidence,
-                "extraction_summary": f"Enhanced extraction found {len(conditions)} conditions, {len(medications)} medications, {len(vitals)} vitals" + (f", DOB: {patient_dob}" if patient_dob else ""),
-                "extraction_quality": {
-                    "patient_identified": patient_info != "Unknown Patient",
-                    "dob_found": bool(patient_dob),
-                    "detailed_medications": detailed_meds,
-                    "total_entities": len(conditions) + len(medications) + len(vitals)
-                }
-            }
-            
-            processing_time = time.time() - start_time
-            
-            # Log rule-based processing using centralized monitoring
-            monitor.log_rule_based_processing(
-                entities_found=len(conditions) + len(medications),
-                conditions=len(conditions),
-                medications=len(medications),
-                vitals=len(vitals),
-                confidence=extracted_data["confidence_score"],
-                processing_time=processing_time
-            )
-            
-            # Log medical entity extraction details
-            monitor.log_medical_entity_extraction(
-                conditions=len(conditions),
-                medications=len(medications),
-                vitals=len(vitals),
-                procedures=0,
-                patient_info_found=patient_info != "Unknown Patient",
-                confidence=extracted_data["confidence_score"]
-            )
-            
-            # Update trace with results
-            if trace:
-                trace.update(output={
-                    "status": "success",
-                    "processing_mode": "rule_based_fallback",
-                    "entities_extracted": len(conditions) + len(medications),
-                    "processing_time": processing_time,
-                    "confidence": extracted_data["confidence_score"]
-                })
-            
-            return {
-                "processing_mode": "rule_based_fallback",
-                "model_used": "rule_based_nlp",
-                "extracted_data": extracted_data,
-                "success": True,
-                "processing_time": processing_time
-            }
-    
+    async def _process_with_rules(self, medical_text):
+        return {"success": True, "processing_mode": "rule_based_fallback",
+                "model_used": "rules", "extracted_data": extract(medical_text)}
+
     def _transform_ai_response(self, raw_data: dict) -> dict:
         """Transform complex AI response to Pydantic-compatible format"""
         
@@ -707,5 +370,24 @@ Focus on medical accuracy and FHIR R4 compliance. Return only valid JSON. DO NOT
         return transformed
 
 
-# Make class available for import
-__all__ = ["CodeLlamaProcessor"]
+
+def assemble_result(text, kind, extract_entities, generate_fhir, source, model,
+                    suggestions, fallback, started):
+    """Only deterministic source-backed candidates may enter the draft."""
+    facts = extract(text) if extract_entities else {}
+    if extract_entities:
+        facts["lab_report"] = kind == "lab_report" or "laboratory report" in text.lower()
+        if suggestions:
+            facts["unreviewed_model_suggestions"] = suggestions
+    count = sum(len(facts.get(key, [])) for key in
+                ("conditions", "medications", "observations", "blood_pressure"))
+    bundle = build_bundle(facts) if generate_fhir and extract_entities else None
+    validation = FhirValidator().validate_bundle(bundle) if bundle else None
+    metadata = {"model_used": model, "fallback": fallback, "gpu_used": None, "vram_used": None,
+                "processing_time": time.monotonic() - started, "source_metadata": source or {},
+                "fhir_generated": bool(bundle), "review_state": "draft" if bundle else "none"}
+    result = {"metadata": metadata, "extraction_results": {"entities_found": count},
+              "extracted_data": json.dumps(facts, ensure_ascii=False), "fhir_validation": validation}
+    if bundle:
+        result["fhir_bundle"] = bundle
+    return result

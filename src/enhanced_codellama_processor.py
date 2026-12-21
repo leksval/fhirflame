@@ -14,6 +14,7 @@ from typing import Dict, Any, Optional, List
 from enum import Enum
 import httpx
 from .monitoring import monitor
+from .policy import allow_cloud, allow_ollama
 from .medical_extraction_utils import medical_extractor, extract_medical_entities, count_entities, calculate_quality_score
 
 
@@ -155,11 +156,15 @@ class InferenceRouter:
                 return InferenceProvider.OLLAMA
     
     def _check_modal_availability(self) -> bool:
+        if not allow_cloud():
+            return False
         modal_token = os.getenv("MODAL_TOKEN_ID")
         modal_secret = os.getenv("MODAL_TOKEN_SECRET")
         return bool(modal_token and modal_secret)
     
     def _check_ollama_availability(self) -> bool:
+        if not allow_ollama():
+            return False
         # Check if Ollama service is available with docker-aware logic
         ollama_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
         use_real_ollama = os.getenv("USE_REAL_OLLAMA", "true").lower() == "true"
@@ -188,20 +193,10 @@ class InferenceRouter:
                     print(f"⚠️ Ollama check failed for {url}: {e}")
                     continue
             
-            # If direct checks fail, but USE_REAL_OLLAMA is true, assume it's available
-            # This handles cases where Ollama is running but network checks fail
-            if use_real_ollama:
-                print("⚠️ Ollama direct check failed, but USE_REAL_OLLAMA=true - assuming available")
-                return True
-                
-            print("❌ Ollama not reachable and USE_REAL_OLLAMA=false")
+            print("❌ Ollama is configured but not reachable")
             return False
         except Exception as e:
             print(f"⚠️ Ollama availability check error: {e}")
-            # If we can't import requests or other issues, default to true if configured
-            if use_real_ollama:
-                print("⚠️ Ollama check failed, but USE_REAL_OLLAMA=true - assuming available")
-                return True
             return False
     def _check_ollama_model_status(self, url: str, model_name: str) -> str:
         """Check if specific model is available in Ollama"""
@@ -257,12 +252,14 @@ class InferenceRouter:
         return messages.get(status, f"⚠️ Unknown status: {status}")
     
     def _check_hf_availability(self) -> bool:
+        if not allow_cloud():
+            return False
         """Check HuggingFace availability using official huggingface_hub API"""
         hf_token = os.getenv("HF_TOKEN")
         
         if not hf_token:
-            print("⚠️ No HuggingFace token found (HF_TOKEN environment variable)")
-            return False
+            print("ℹ️ No HF_TOKEN configured; local medical extraction fallback is available")
+            return True
             
         if not hf_token.startswith("hf_"):
             print("⚠️ Invalid HuggingFace token format (should start with 'hf_')")
@@ -344,6 +341,9 @@ class EnhancedCodeLlamaProcessor:
         """
         start_time = time.time()
         
+        if not allow_cloud():
+            return await self.ollama_processor.process_document(
+                medical_text, document_type, extract_entities, generate_fhir, source_metadata)
         # Select optimal provider
         if provider:
             selected_provider = InferenceProvider(provider)
@@ -449,7 +449,7 @@ class EnhancedCodeLlamaProcessor:
             if "extracted_data" not in result:
                 error_msg = f"❌ Ollama result missing 'extracted_data' key. Available keys: {list(result.keys())}"
                 print(error_msg)
-                print(f"🔍 DEBUG: Full Ollama result structure: {result}")
+
                 raise Exception(error_msg)
             
             # Validate extracted_data is not an error
@@ -550,8 +550,16 @@ class EnhancedCodeLlamaProcessor:
         monitor.log_event("hf_processing_start", {"text_length": len(medical_text)})
         
         try:
-            # Use the real HuggingFace Inference API
-            result = await self._hf_inference_call(medical_text, document_type, extract_entities, **kwargs)
+            if os.getenv("HF_TOKEN"):
+                result = await self._hf_inference_call(
+                    medical_text, document_type, extract_entities, **kwargs
+                )
+            else:
+                # Public Space visitors do not provide credentials to the app.
+                # Keep the demo functional with deterministic local extraction.
+                result = await self._hf_ner_fallback(
+                    None, medical_text, 0.0, time.time()
+                )
             
             # Add HuggingFace-specific metadata
             result["scaling_metadata"] = {
@@ -711,6 +719,7 @@ class EnhancedCodeLlamaProcessor:
             except Exception as inference_error:
                 # Fallback to simpler model or NER if text generation fails
                 print(f"⚠️ Text generation failed, trying NER approach: {inference_error}")
+                processing_time = time.time() - start_time
                 return await self._hf_ner_fallback(client, medical_text, processing_time, start_time)
                 
         except ImportError:

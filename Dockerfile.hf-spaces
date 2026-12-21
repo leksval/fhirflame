@@ -1,5 +1,5 @@
 # FhirFlame - Hugging Face Spaces Deployment
-# Optimized for L4 GPU with healthcare AI capabilities
+# CPU-based Gradio demo with opt-in external providers
 FROM python:3.11-slim
 
 # Set working directory
@@ -9,8 +9,8 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y \
     curl \
     build-essential \
+    tesseract-ocr \
     poppler-utils \
-    git \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements first for better caching
@@ -22,13 +22,13 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 # Copy core application files
 COPY src/ ./src/
-COPY app.py .
+COPY static/ ./static/
+COPY app.py database.py deployment_env.py rate_limiter.py mcp_stdio.py ./
 COPY frontend_ui.py .
 COPY fhirflame_logo.svg .
 COPY fhirflame_logo_450x150.svg .
 
-# Copy environment configuration (HF Spaces will override)
-COPY .env* ./
+ENV GRADIO_ANALYTICS_ENABLED=False
 
 # Create necessary directories
 RUN mkdir -p logs test_results

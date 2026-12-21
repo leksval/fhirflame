@@ -7,6 +7,7 @@ Uses the existing PostgreSQL database from the Langfuse infrastructure
 
 import psycopg2
 import psycopg2.extras
+import sqlite3
 import json
 import time
 import os
@@ -19,49 +20,72 @@ class DatabaseManager:
     Connects to the existing langfuse-db PostgreSQL instance
     """
     
-    import os
-
     def __init__(self):
         self.db_config = {
             'host': os.getenv('DB_HOST', 'langfuse-db'),
             'port': int(os.getenv('DB_PORT', 5432)),
             'database': os.getenv('DB_NAME', 'langfuse'),
             'user': os.getenv('DB_USER', 'langfuse'),
-            'password': os.getenv('DB_PASSWORD', 'langfuse')
+            'password': os.getenv('DB_PASSWORD', 'langfuse'),
+            'connect_timeout': int(os.getenv('DB_CONNECT_TIMEOUT', '3'))
         }
+        backend = os.getenv('DB_BACKEND', 'auto').lower()
+        self._use_sqlite = backend == 'sqlite' or (
+            backend == 'auto' and bool(os.getenv('SPACE_ID'))
+        )
         self.init_database()
-    
-    import sqlite3
-    import os
 
     def get_connection(self):
         """Get PostgreSQL connection with proper configuration, fallback to SQLite"""
+        if self._use_sqlite:
+            return self._get_sqlite_connection()
+
         try:
-            conn = psycopg2.connect(**self.db_config)
-            return conn
+            return psycopg2.connect(**self.db_config)
         except Exception as e:
             print(f"❌ Database connection failed: {e}")
-            # Fallback to SQLite
-            try:
-                sqlite_path = os.getenv('SQLITE_DB_PATH', 'fhirflame_fallback.db')
-                conn = sqlite3.connect(sqlite_path)
-                print(f"✅ Connected to SQLite fallback database at {sqlite_path}")
-                return conn
-            except Exception as e2:
-                print(f"❌ SQLite fallback connection failed: {e2}")
-                raise e
+            self._use_sqlite = True
+            return self._get_sqlite_connection()
+
+    def _get_sqlite_connection(self):
+        sqlite_path = os.getenv('SQLITE_DB_PATH', 'fhirflame_fallback.db')
+        conn = sqlite3.connect(sqlite_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    @staticmethod
+    def _is_sqlite(conn) -> bool:
+        return isinstance(conn, sqlite3.Connection)
+
+    def _table(self, conn, name: str) -> str:
+        return name if self._is_sqlite(conn) else f"fhirflame.{name}"
+
+    def _cursor(self, conn, dict_rows: bool = False):
+        if self._is_sqlite(conn):
+            return conn.cursor()
+        if dict_rows:
+            return conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        return conn.cursor()
+
+    def _sql(self, conn, query: str) -> str:
+        return query.replace('%s', '?') if self._is_sqlite(conn) else query
+
     def init_database(self):
         """Initialize database schema with proper tables and indexes"""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
-            
-            # Create fhirflame schema if not exists
-            cursor.execute('CREATE SCHEMA IF NOT EXISTS fhirflame')
+
+            if not self._is_sqlite(conn):
+                cursor.execute('CREATE SCHEMA IF NOT EXISTS fhirflame')
+
+            jobs_table = self._table(conn, 'jobs')
+            batch_jobs_table = self._table(conn, 'batch_jobs')
+            json_type = 'TEXT' if self._is_sqlite(conn) else 'JSONB'
             
             # Create jobs table with comprehensive tracking
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS fhirflame.jobs (
+            cursor.execute(f'''
+                CREATE TABLE IF NOT EXISTS {jobs_table} (
                     id VARCHAR(255) PRIMARY KEY,
                     job_type VARCHAR(50) NOT NULL,
                     name TEXT NOT NULL,
@@ -75,7 +99,7 @@ class DatabaseManager:
                     processing_time VARCHAR(50),
                     entities_found INTEGER,
                     error_message TEXT,
-                    result_data JSONB,
+                    result_data {json_type},
                     file_path TEXT,
                     batch_id VARCHAR(255),
                     workflow_type VARCHAR(50)
@@ -83,8 +107,8 @@ class DatabaseManager:
             ''')
             
             # Create batch jobs table
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS fhirflame.batch_jobs (
+            cursor.execute(f'''
+                CREATE TABLE IF NOT EXISTS {batch_jobs_table} (
                     id VARCHAR(255) PRIMARY KEY,
                     workflow_type VARCHAR(50) NOT NULL,
                     status VARCHAR(20) NOT NULL DEFAULT 'pending',
@@ -99,47 +123,60 @@ class DatabaseManager:
             ''')
             
             # Create indexes for performance
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_fhirflame_jobs_status ON fhirflame.jobs(status)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_fhirflame_jobs_created_at ON fhirflame.jobs(created_at)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_fhirflame_jobs_job_type ON fhirflame.jobs(job_type)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_fhirflame_batch_jobs_status ON fhirflame.batch_jobs(status)')
-            
-            # Create trigger for updated_at auto-update
-            cursor.execute('''
-                CREATE OR REPLACE FUNCTION fhirflame.update_updated_at_column()
-                RETURNS TRIGGER AS $$
-                BEGIN
-                    NEW.updated_at = CURRENT_TIMESTAMP;
-                    RETURN NEW;
-                END;
-                $$ language 'plpgsql'
+            cursor.execute(f'CREATE INDEX IF NOT EXISTS idx_fhirflame_jobs_status ON {jobs_table}(status)')
+            cursor.execute(f'CREATE INDEX IF NOT EXISTS idx_fhirflame_jobs_created_at ON {jobs_table}(created_at)')
+            cursor.execute(f'CREATE INDEX IF NOT EXISTS idx_fhirflame_jobs_job_type ON {jobs_table}(job_type)')
+            cursor.execute(f'CREATE INDEX IF NOT EXISTS idx_fhirflame_batch_jobs_status ON {batch_jobs_table}(status)')
+
+            rate_limit_table = self._table(conn, 'rate_limit_events')
+            cursor.execute(f'''
+                CREATE TABLE IF NOT EXISTS {rate_limit_table} (
+                    user_id VARCHAR(255) NOT NULL,
+                    action VARCHAR(50) NOT NULL DEFAULT 'process',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
             ''')
-            
-            cursor.execute('''
-                DROP TRIGGER IF EXISTS update_fhirflame_jobs_updated_at ON fhirflame.jobs
-            ''')
-            
-            cursor.execute('''
-                CREATE TRIGGER update_fhirflame_jobs_updated_at 
-                BEFORE UPDATE ON fhirflame.jobs 
-                FOR EACH ROW 
-                EXECUTE FUNCTION fhirflame.update_updated_at_column()
-            ''')
+            cursor.execute(
+                f'CREATE INDEX IF NOT EXISTS idx_fhirflame_rate_limit_user_created '
+                f'ON {rate_limit_table}(user_id, created_at)'
+            )
+
+            if not self._is_sqlite(conn):
+                cursor.execute('''
+                    CREATE OR REPLACE FUNCTION fhirflame.update_updated_at_column()
+                    RETURNS TRIGGER AS $$
+                    BEGIN
+                        NEW.updated_at = CURRENT_TIMESTAMP;
+                        RETURN NEW;
+                    END;
+                    $$ language 'plpgsql'
+                ''')
+                cursor.execute('''
+                    DROP TRIGGER IF EXISTS update_fhirflame_jobs_updated_at ON fhirflame.jobs
+                ''')
+                cursor.execute('''
+                    CREATE TRIGGER update_fhirflame_jobs_updated_at
+                    BEFORE UPDATE ON fhirflame.jobs
+                    FOR EACH ROW
+                    EXECUTE FUNCTION fhirflame.update_updated_at_column()
+                ''')
             
             conn.commit()
             cursor.close()
             conn.close()
-            print(f"✅ PostgreSQL database initialized with fhirflame schema")
+            backend = 'SQLite' if self._use_sqlite else 'PostgreSQL'
+            print(f"✅ {backend} database initialized")
             
         except Exception as e:
             print(f"❌ Database initialization failed: {e}")
             # Don't raise - allow app to continue with in-memory fallback
     
     def add_job(self, job_data: Dict[str, Any]) -> bool:
-        """Add new job to PostgreSQL database"""
+        """Add a new job to the configured database."""
         try:
             conn = self.get_connection()
-            cursor = conn.cursor()
+            cursor = self._cursor(conn)
+            jobs_table = self._table(conn, 'jobs')
             
             # Ensure required fields
             job_id = job_data.get('id', f"job_{int(time.time())}")
@@ -147,8 +184,8 @@ class DatabaseManager:
             name = job_data.get('name', 'Unknown Job')
             status = job_data.get('status', 'pending')
             
-            cursor.execute('''
-                INSERT INTO fhirflame.jobs (
+            query = f'''
+                INSERT INTO {jobs_table} (
                     id, job_type, name, text_input, status, provider_used,
                     success, processing_time, entities_found, error_message,
                     result_data, file_path, batch_id, workflow_type
@@ -156,7 +193,8 @@ class DatabaseManager:
                 ON CONFLICT (id) DO UPDATE SET
                     status = EXCLUDED.status,
                     updated_at = CURRENT_TIMESTAMP
-            ''', (
+            '''
+            cursor.execute(self._sql(conn, query), (
                 job_id,
                 job_type,
                 name,
@@ -176,7 +214,7 @@ class DatabaseManager:
             conn.commit()
             cursor.close()
             conn.close()
-            print(f"✅ Job added to PostgreSQL database: {job_id}")
+            print(f"✅ Job added to database: {job_id}")
             return True
             
         except Exception as e:
@@ -184,10 +222,11 @@ class DatabaseManager:
             return False
     
     def update_job(self, job_id: str, updates: Dict[str, Any]) -> bool:
-        """Update existing job in PostgreSQL database"""
+        """Update an existing job in the configured database."""
         try:
             conn = self.get_connection()
-            cursor = conn.cursor()
+            cursor = self._cursor(conn)
+            jobs_table = self._table(conn, 'jobs')
             
             # Build update query dynamically
             update_fields = []
@@ -205,26 +244,35 @@ class DatabaseManager:
             if update_fields:
                 values.append(job_id)
                 
-                query = f"UPDATE fhirflame.jobs SET {', '.join(update_fields)} WHERE id = %s"
-                cursor.execute(query, values)
+                update_fields.append("updated_at = CURRENT_TIMESTAMP")
+                query = f"UPDATE {jobs_table} SET {', '.join(update_fields)} WHERE id = %s"
+                cursor.execute(self._sql(conn, query), values)
                 
                 conn.commit()
                 cursor.close()
                 conn.close()
-                print(f"✅ Job updated in PostgreSQL database: {job_id}")
+                print(f"✅ Job updated in database: {job_id}")
                 return True
+
+            cursor.close()
+            conn.close()
+            return False
             
         except Exception as e:
             print(f"❌ Failed to update job in PostgreSQL database: {e}")
             return False
     
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
-        """Get specific job from PostgreSQL database"""
+        """Get a specific job from the configured database."""
         try:
             conn = self.get_connection()
-            cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            cursor = self._cursor(conn, dict_rows=True)
+            jobs_table = self._table(conn, 'jobs')
             
-            cursor.execute("SELECT * FROM fhirflame.jobs WHERE id = %s", (job_id,))
+            cursor.execute(
+                self._sql(conn, f"SELECT * FROM {jobs_table} WHERE id = %s"),
+                (job_id,)
+            )
             row = cursor.fetchone()
             cursor.close()
             conn.close()
@@ -247,13 +295,15 @@ class DatabaseManager:
         """Get recent jobs for UI display"""
         try:
             conn = self.get_connection()
-            cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            cursor = self._cursor(conn, dict_rows=True)
+            jobs_table = self._table(conn, 'jobs')
             
-            cursor.execute('''
-                SELECT * FROM fhirflame.jobs 
+            query = f'''
+                SELECT * FROM {jobs_table}
                 ORDER BY created_at DESC 
                 LIMIT %s
-            ''', (limit,))
+            '''
+            cursor.execute(self._sql(conn, query), (limit,))
             
             rows = cursor.fetchall()
             cursor.close()
@@ -269,7 +319,7 @@ class DatabaseManager:
                         pass
                 jobs.append(job_data)
             
-            print(f"✅ Retrieved {len(jobs)} jobs from PostgreSQL database")
+            print(f"✅ Retrieved {len(jobs)} jobs from database")
             return jobs
             
         except Exception as e:
@@ -277,29 +327,33 @@ class DatabaseManager:
             return []
     
     def get_dashboard_metrics(self) -> Dict[str, int]:
-        """Get dashboard metrics from PostgreSQL database"""
+        """Get dashboard metrics from the configured database."""
         try:
             conn = self.get_connection()
-            cursor = conn.cursor()
+            cursor = self._cursor(conn)
+            jobs_table = self._table(conn, 'jobs')
             
             # Get total jobs
-            cursor.execute("SELECT COUNT(*) FROM fhirflame.jobs")
+            cursor.execute(f"SELECT COUNT(*) FROM {jobs_table}")
             total_jobs = cursor.fetchone()[0]
             
             # Get completed jobs
-            cursor.execute("SELECT COUNT(*) FROM fhirflame.jobs WHERE status = 'completed'")
+            cursor.execute(f"SELECT COUNT(*) FROM {jobs_table} WHERE status = 'completed'")
             completed_jobs = cursor.fetchone()[0]
             
             # Get successful jobs
-            cursor.execute("SELECT COUNT(*) FROM fhirflame.jobs WHERE success = true")
+            cursor.execute(f"SELECT COUNT(*) FROM {jobs_table} WHERE success = true")
             successful_jobs = cursor.fetchone()[0]
             
             # Get failed jobs
-            cursor.execute("SELECT COUNT(*) FROM fhirflame.jobs WHERE success = false")
+            cursor.execute(f"SELECT COUNT(*) FROM {jobs_table} WHERE status = 'completed' AND success = false")
             failed_jobs = cursor.fetchone()[0]
+
+            cursor.execute(f"SELECT COUNT(*) FROM {jobs_table} WHERE status = 'cancelled'")
+            cancelled_jobs = cursor.fetchone()[0]
             
             # Get active jobs
-            cursor.execute("SELECT COUNT(*) FROM fhirflame.jobs WHERE status IN ('pending', 'processing')")
+            cursor.execute(f"SELECT COUNT(*) FROM {jobs_table} WHERE status IN ('pending', 'processing')")
             active_jobs = cursor.fetchone()[0]
             
             cursor.close()
@@ -310,10 +364,11 @@ class DatabaseManager:
                 'completed_jobs': completed_jobs,
                 'successful_jobs': successful_jobs,
                 'failed_jobs': failed_jobs,
+                'cancelled_jobs': cancelled_jobs,
                 'active_jobs': active_jobs
             }
             
-            print(f"✅ Retrieved dashboard metrics from PostgreSQL: {metrics}")
+            print(f"✅ Retrieved dashboard metrics: {metrics}")
             return metrics
             
         except Exception as e:
@@ -323,19 +378,21 @@ class DatabaseManager:
                 'completed_jobs': 0,
                 'successful_jobs': 0,
                 'failed_jobs': 0,
+                'cancelled_jobs': 0,
                 'active_jobs': 0
             }
     
     def add_batch_job(self, batch_data: Dict[str, Any]) -> bool:
-        """Add batch job to PostgreSQL database"""
+        """Add a batch job to the configured database."""
         try:
             conn = self.get_connection()
-            cursor = conn.cursor()
+            cursor = self._cursor(conn)
+            batch_jobs_table = self._table(conn, 'batch_jobs')
             
             batch_id = batch_data.get('id', f"batch_{int(time.time())}")
             
-            cursor.execute('''
-                INSERT INTO fhirflame.batch_jobs (
+            query = f'''
+                INSERT INTO {batch_jobs_table} (
                     id, workflow_type, status, batch_size, processed_count,
                     success_count, failed_count
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s)
@@ -345,7 +402,8 @@ class DatabaseManager:
                     success_count = EXCLUDED.success_count,
                     failed_count = EXCLUDED.failed_count,
                     updated_at = CURRENT_TIMESTAMP
-            ''', (
+            '''
+            cursor.execute(self._sql(conn, query), (
                 batch_id,
                 batch_data.get('workflow_type', 'unknown'),
                 batch_data.get('status', 'pending'),
@@ -358,12 +416,97 @@ class DatabaseManager:
             conn.commit()
             cursor.close()
             conn.close()
-            print(f"✅ Batch job added to PostgreSQL database: {batch_id}")
+            print(f"✅ Batch job added to database: {batch_id}")
             return True
             
         except Exception as e:
             print(f"❌ Failed to add batch job to PostgreSQL database: {e}")
             return False
+
+    def record_rate_limit_event(self, user_id: str, action: str = "process") -> bool:
+        """Record a rate-limited user action."""
+        try:
+            conn = self.get_connection()
+            cursor = self._cursor(conn)
+            rate_limit_table = self._table(conn, 'rate_limit_events')
+
+            cursor.execute(
+                self._sql(
+                    conn,
+                    f'INSERT INTO {rate_limit_table} (user_id, action) VALUES (%s, %s)'
+                ),
+                (user_id, action)
+            )
+
+            conn.commit()
+            cursor.close()
+            conn.close()
+            return True
+        except Exception as e:
+            print(f"❌ Failed to record rate limit event: {e}")
+            return False
+
+    def count_rate_limit_events(
+        self,
+        user_id: str,
+        action: Optional[str] = None,
+        since_seconds: int = 3600
+    ) -> int:
+        """Count recent rate-limited actions for a user."""
+        try:
+            conn = self.get_connection()
+            cursor = self._cursor(conn)
+            rate_limit_table = self._table(conn, 'rate_limit_events')
+
+            if self._is_sqlite(conn):
+                time_filter = f"datetime('now', '-{since_seconds} seconds')"
+            else:
+                time_filter = f"CURRENT_TIMESTAMP - INTERVAL '{since_seconds} seconds'"
+
+            query = f'''
+                SELECT COUNT(*) FROM {rate_limit_table}
+                WHERE user_id = %s AND created_at >= {time_filter}
+            '''
+            params = [user_id]
+
+            if action is not None:
+                query += ' AND action = %s'
+                params.append(action)
+
+            cursor.execute(self._sql(conn, query), params)
+            count = cursor.fetchone()[0]
+
+            cursor.close()
+            conn.close()
+            return count
+        except Exception as e:
+            print(f"❌ Failed to count rate limit events: {e}")
+            return 0
+
+    def cleanup_rate_limit_events(self, older_than_hours: int = 48) -> None:
+        """Remove stale rate limit records."""
+        try:
+            conn = self.get_connection()
+            cursor = self._cursor(conn)
+            rate_limit_table = self._table(conn, 'rate_limit_events')
+
+            if self._is_sqlite(conn):
+                time_filter = f"datetime('now', '-{older_than_hours} hours')"
+            else:
+                time_filter = f"CURRENT_TIMESTAMP - INTERVAL '{older_than_hours} hours'"
+
+            cursor.execute(
+                self._sql(
+                    conn,
+                    f'DELETE FROM {rate_limit_table} WHERE created_at < {time_filter}'
+                )
+            )
+
+            conn.commit()
+            cursor.close()
+            conn.close()
+        except Exception as e:
+            print(f"⚠️ Failed to cleanup rate limit events: {e}")
 
 # Global database instance
 db_manager = DatabaseManager()
@@ -379,8 +522,8 @@ def clear_all_jobs():
         cursor = conn.cursor()
         
         # Clear both regular jobs and batch jobs
-        cursor.execute("DELETE FROM fhirflame.jobs")
-        cursor.execute("DELETE FROM fhirflame.batch_jobs")
+        cursor.execute(f"DELETE FROM {db_manager._table(conn, 'jobs')}")
+        cursor.execute(f"DELETE FROM {db_manager._table(conn, 'batch_jobs')}")
         
         conn.commit()
         cursor.close()

@@ -5,13 +5,10 @@ Demonstrates platform capabilities with 5-container distributed processing
 Live updates showcasing medical AI scalability
 """
 
-import asyncio
-import docker
 import time
 import json
 import threading
 import random
-from datetime import datetime
 from typing import Dict, List, Any
 from dataclasses import dataclass, field
 from .monitoring import monitor
@@ -111,7 +108,7 @@ class ModalContainerScalingDemo:
         
         # Initialize with single container in European region
         container = ModalContainerInstance(
-            container_id=f"modal-fhirflame-001",
+            container_id="modal-fhirflame-001",
             region=self.default_region,
             workload_type="Medical Text Processing",
             status="🚀 Provisioning"
@@ -704,18 +701,8 @@ class RealTimeBatchProcessor:
     async def _process_documents_real(self, document_queue: List[str], workflow_type: str, config: dict):
         """Process mock medical documents using REAL AI processors with A2A/MCP protocols"""
         try:
-            # Import and initialize REAL AI processors
-            from src.enhanced_codellama_processor import EnhancedCodeLlamaProcessor
-            from src.fhir_validator import FhirValidator
-            
-            # Initialize real processors
-            self._log_processing_step(0, "ai_init", f"Initializing real AI processors for {config['name']}")
-            
-            processor = EnhancedCodeLlamaProcessor()
-            fhir_validator = FhirValidator() if config.get('fhir_enabled', False) else None
-            
-            self._log_processing_step(0, "ai_ready", "Real AI processors ready - processing mock medical data")
-            
+            from src.workflow_orchestrator import process_text
+
             # Process each mock document with REAL AI
             for i, document in enumerate(document_queue):
                 if not self.processing:
@@ -726,62 +713,16 @@ class RealTimeBatchProcessor:
                 # Step 1: Queue document for real processing
                 self._log_processing_step(doc_num, "queuing", f"Queuing mock document {doc_num} for real AI processing")
                 
-                # Step 2: REAL AI Medical Text Processing with A2A/MCP
-                self._log_processing_step(doc_num, "ai_processing", f"Running real AI processing via A2A/MCP protocols")
-                
-                # Use REAL AI processor with async processing for proper A2A/MCP handling
-                import asyncio
-                
-                # Call real AI processor with proper async A2A/MCP handling
-                ai_result = await processor.process_document(
-                    medical_text=document,
-                    document_type=config.get('entity_focus', 'clinical'),
-                    extract_entities=True,
-                    generate_fhir=config.get('fhir_enabled', False),
-                    complexity="medium"
-                )
-                
+                ai_result = await process_text(
+                    document, config.get("entity_focus", "clinical"),
+                    generate_fhir=config.get("fhir_enabled", False))
                 if not self.processing:
                     break
-                    
-                # Step 3: REAL Entity Extraction from AI results
-                self._log_processing_step(doc_num, "entity_extraction", "Extracting real entities from AI results")
-                
-                # Parse REAL entities from AI processing response
-                entities = []
-                if ai_result and 'extracted_data' in ai_result:
-                    try:
-                        import json
-                        extracted_data = json.loads(ai_result['extracted_data'])
-                        entities = extracted_data.get('entities', [])
-                    except (json.JSONDecodeError, KeyError):
-                        # Fallback to extraction_results if available
-                        entities = ai_result.get('extraction_results', {}).get('entities', [])
-                
-                # Ensure entities is a list
-                if not isinstance(entities, list):
-                    entities = []
-                
-                if not self.processing:
-                    break
-                    
-                # Step 4: REAL FHIR Generation (if enabled)
-                fhir_bundle = None
-                fhir_generated = False
-                
-                if config.get('fhir_enabled', False) and fhir_validator:
-                    self._log_processing_step(doc_num, "fhir_generation", "Generating real FHIR bundle")
-                    
-                    # Use REAL FHIR validator to create actual FHIR bundle
-                    fhir_bundle = fhir_validator.create_bundle_from_text(document, entities)
-                    fhir_generated = True
-                
-                if not self.processing:
-                    break
-                    
-                # Step 5: Real validation
-                self._log_processing_step(doc_num, "validation", "Validating real AI results")
-                
+                facts = json.loads(ai_result["extracted_data"])
+                entities = facts["mentions"] + facts["observations"]
+                fhir_bundle = ai_result.get("fhir_bundle")
+                fhir_generated = bool(fhir_bundle)
+
                 # Create result with REAL AI output (not mock)
                 result = {
                     "document_id": f"doc_{doc_num:03d}",
@@ -853,29 +794,16 @@ class RealTimeBatchProcessor:
             processing_time = self._calculate_processing_time(document, workflow_type)
             time.sleep(min(processing_time, 2.0))  # Cap at 2 seconds for demo
             
-            # Extract entities using real AI
-            entities = self._extract_entities(document)
-            
-            # Generate FHIR if enabled
-            fhir_generated = config.get('fhir_enabled', False)
-            fhir_bundle = None
-            
-            if fhir_generated:
-                try:
-                    from src.fhir_validator import FhirValidator
-                    fhir_validator = FhirValidator()
-                    # Convert entities to extracted_data format
-                    extracted_data = {
-                        "patient": "Patient from Document",
-                        "conditions": [e.get('value', '') for e in entities if e.get('type') == 'condition'],
-                        "medications": [e.get('value', '') for e in entities if e.get('type') == 'medication'],
-                        "entities": entities
-                    }
-                    fhir_bundle = fhir_validator.generate_fhir_bundle(extracted_data)
-                except Exception as e:
-                    print(f"FHIR generation failed: {e}")
-                    fhir_generated = False
-            
+            from src.review import extract, build_bundle
+            from src.fhir_validator import FhirValidator
+
+            facts = extract(document)
+            entities = facts["mentions"] + facts["observations"]
+            fhir_bundle = build_bundle(facts) if config.get("fhir_enabled") else None
+            fhir_generated = bool(fhir_bundle)
+            if fhir_generated and not FhirValidator().validate_bundle(fhir_bundle)["is_valid"]:
+                raise ValueError("Invalid draft bundle")
+
             # Create result
             result = {
                 "document_id": f"doc_{doc_num:03d}",
@@ -937,7 +865,7 @@ class RealTimeBatchProcessor:
             # Return REAL entities extracted by AI
             return result.get('entities', [])
             
-        except Exception as e:
+        except Exception:
             # Fallback to basic extraction if AI fails
             entities = []
             import re

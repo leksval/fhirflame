@@ -8,6 +8,7 @@ import json
 from typing import Dict, Any, Optional, List, Union
 from functools import wraps
 from contextlib import contextmanager
+from .policy import allow_cloud
 
 # Langfuse monitoring with environment configuration
 try:
@@ -18,6 +19,7 @@ try:
     
     # Comprehensive test environment detection
     is_testing = (
+        not allow_cloud() or
         os.getenv("DISABLE_LANGFUSE") == "true" or
         os.getenv("PYTEST_RUNNING") == "true" or
         os.getenv("PYTEST_CURRENT_TEST") is not None or
@@ -29,7 +31,7 @@ try:
     )
     
     if is_testing:
-        print("🧪 Test environment detected - disabling Langfuse")
+        # Do not write to stdout in MCP stdio mode.
         langfuse = None
         LANGFUSE_AVAILABLE = False
     else:
@@ -144,7 +146,7 @@ class FhirFlameMonitor:
                 except Exception as e:
                     if trace:
                         trace.update(
-                            output={"status": "error", "error": str(e)},
+                            output={"status": "error", "error": type(e).__name__},
                             metadata={"processing_time": time.time() - start_time}
                         )
                     raise
@@ -155,14 +157,11 @@ class FhirFlameMonitor:
     def log_event(self, event_name: str, properties: Dict[str, Any]):
         """Log any event with properties"""
 
-        # LOCAL DEBUG: write log to local file
-        try:
-            import os
-            os.makedirs('/app/logs', exist_ok=True)
-            with open('/app/logs/debug_events.log', 'a') as f:
-                f.write(f"{time.time()} {event_name} {json.dumps(properties)}\n")
-        except Exception:
-            pass
+        allowed = {"text_length", "document_size", "processing_time", "entities_found",
+                   "success", "status_code", "entry_count", "resource_count", "error_count",
+                   "validation_time", "is_valid", "fhir_generated", "input_size"}
+        properties = {k: v for k, v in properties.items()
+                      if k in allowed and isinstance(v, (int, float, bool))}
         if self.langfuse:
             try:
                 # Use newer Langfuse API if available
@@ -306,18 +305,6 @@ class FhirFlameMonitor:
             "validation_time": validation_time,
             "coding_systems": ["LOINC" if loinc_found else "", "SNOMED" if snomed_found else ""],
             "validator_type": "medical_terminology"
-        })
-    
-    def log_hipaa_compliance_check(self, is_compliant: bool, phi_protected: bool, security_met: bool, validation_time: float, errors: List[str] = None):
-        """Log HIPAA compliance validation"""
-        self.log_event("hipaa_compliance_check", {
-            "hipaa_compliant": is_compliant,
-            "phi_properly_protected": phi_protected,
-            "security_requirements_met": security_met,
-            "validation_time": validation_time,
-            "compliance_errors": errors or [],
-            "compliance_level": "healthcare_grade",
-            "validator_type": "hipaa_checker"
         })
     
     def log_fhir_bundle_generation(self, patient_resources: int, condition_resources: int, observation_resources: int, generation_time: float, success: bool):
@@ -552,7 +539,7 @@ class FhirFlameMonitor:
             try:
                 return self.langfuse.trace(
                     name=name,
-                    input=input_data or {},
+                    input={k: v for k, v in (input_data or {}).items() if isinstance(v, (int, float, bool))},
                     session_id=session_id or self.session_id
                 )
             except Exception:
@@ -589,7 +576,7 @@ class FhirFlameMonitor:
             try:
                 trace = self.langfuse.trace(
                     name=operation_name,
-                    input=input_data or {},
+                    input={k: v for k, v in (input_data or {}).items() if isinstance(v, (int, float, bool))},
                     session_id=self.session_id
                 )
             except Exception:
@@ -603,7 +590,7 @@ class FhirFlameMonitor:
             if trace:
                 try:
                     trace.update(
-                        output={"error": str(e), "status": "failed"},
+                        output={"error": type(e).__name__, "status": "failed"},
                         metadata={"processing_time": time.time() - start_time}
                     )
                 except Exception:

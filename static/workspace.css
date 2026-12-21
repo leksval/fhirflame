@@ -1,0 +1,597 @@
+/* Shared Gradio workspace. The logo and document values retain their original colors. */
+.gradio-container {
+    --ff-ink: #202024;
+    --ff-text: #52525b;
+    --ff-muted: #62626c;
+    --ff-panel: #fff;
+    --ff-field: #fafafb;
+    --ff-rule: #dcdce1;
+    --ff-edge: #c8c8cf;
+    --ff-hover: #ededf1;
+    --ff-selected: #ce6666;
+    --ff-accent: #b71c1c;
+    --ff-alert: #a3161a;
+    --ff-tint: #fff1f1;
+    --ff-alert-edge: #eecaca;
+    --ff-focus: #ab1c1c;
+    --ff-shadow: 0 2px 4px #12121705, 0 1px 1px #12121704;
+    --ff-motion: 180ms cubic-bezier(.2,.7,.25,1);
+    max-width: 1280px !important;
+    padding: 0 clamp(20px,4vw,48px) 28px !important;
+}
+.dark .gradio-container, .gradio-container.dark {
+    --ff-ink: #f5f5f6;
+    --ff-text: #c6c6ce;
+    --ff-muted: #acacb7;
+    --ff-panel: #202023;
+    --ff-field: #171719;
+    --ff-rule: #39393f;
+    --ff-edge: #505058;
+    --ff-hover: #2a2a2f;
+    --ff-selected: #ac5156;
+    --ff-alert: #ffa3a3;
+    --ff-tint: #3b2327;
+    --ff-alert-edge: #673237;
+    --ff-focus: #ff9191;
+    --ff-shadow: inset 0 1px 0 #ffffff05, 0 2px 6px #00000014;
+}
+.gradio-container { --ff-track: #f0f0f2; --ff-thumb: #93939b; --ff-grip: #63636b }
+.dark .gradio-container, .gradio-container.dark {
+    color-scheme: dark;
+    --ff-track: #202023;
+    --ff-thumb: #64646e;
+    --ff-grip: #9696a0;
+}
+:root:has(.dark .gradio-container, .gradio-container.dark) { color-scheme: dark }
+.gradio-container ::-webkit-scrollbar { width: 10px; height: 10px }
+.gradio-container ::-webkit-scrollbar-track, .gradio-container ::-webkit-scrollbar-corner { background: var(--ff-track) }
+.gradio-container ::-webkit-scrollbar-button { display: none; width: 0; height: 0 }
+.gradio-container ::-webkit-scrollbar-thumb {
+    border-radius: 12px;
+    border: 2px solid transparent;
+    background: var(--ff-thumb);
+    background-clip: padding-box;
+}
+.gradio-container ::-webkit-scrollbar-thumb:hover { background-color: var(--ff-grip) }
+@supports not selector(::-webkit-scrollbar) {
+    .gradio-container * { scrollbar-width: thin; scrollbar-color: var(--ff-thumb) var(--ff-track) }
+}
+.gradio-container main.app { padding: 0 !important }
+.gradio-container :is(a, button, [role=tab], [role=option]),
+.gradio-container :is(a, button, [role=tab], [role=option]):is(:hover, :focus, :active, [aria-selected=true]) {
+    text-decoration: none !important;
+}
+.gradio-container :is(a, button, summary, [role=tab]):focus-visible {
+    outline: 2px solid var(--ff-focus) !important;
+    outline-offset: 3px;
+}
+
+/* Masthead. Only the unused transparent right margin of the 450 x 150 SVG is clipped. */
+.ff-header, .ff-warning, .ff-intro, .ff-intro span, .ff-step, .ff-measurement, .ff-issue {
+    display: flex;
+    align-items: center;
+    color: var(--ff-ink);
+}
+.ff-header { min-height: 82px; gap: 14px; padding: 14px 0; border-bottom: 1px solid var(--ff-rule) }
+.ff-brand {
+    flex: none;
+    width: 116px;
+    padding: 6px 11px;
+    border-radius: 8px;
+    background: white;
+    box-shadow: inset 0 0 0 1px var(--ff-rule);
+}
+.ff-brand img {
+    display: block;
+    margin: 0;
+    width: 94px;
+    height: 42px;
+    object-fit: cover;
+    object-position: left center;
+}
+.dark .ff-brand {
+    background: linear-gradient(125deg,#d9dadd 0%,#e8e9eb 43%,#c2c4c9 100%);
+    box-shadow: inset 0 1px 0 #ffffff91, inset 0 0 0 1px #ffffff36, 0 1px 3px #0003;
+}
+.ff-title { font-size: 17px; font-weight: 600; letter-spacing: -.025em; margin-left: 6px }
+.ff-prototype {
+    padding: 3px 8px;
+    border: 1px solid var(--ff-rule);
+    border-radius: 5px;
+    background: var(--ff-panel);
+    color: var(--ff-text);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.4;
+}
+.ff-warning, .ff-intro span { gap: 8px; margin-left: auto; font-size: 13px; color: var(--ff-muted) }
+.ff-warning svg, .ff-intro svg, .ff-issue svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+}
+
+/* The native tablist wraps as a grid. Its separate measuring row must not
+   force tools into Gradio's overflow menu before they can wrap. */
+#ff-tabs .tab-wrapper { height: auto; padding: 0; min-height: max-content }
+#ff-tabs .tab-container.visually-hidden button {
+    flex: none;
+    width: 1px;
+    padding: 0;
+    overflow: hidden;
+}
+#ff-tabs .tab-container:not(.visually-hidden) {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0,1fr);
+    width: 100%;
+    height: auto;
+    min-height: max-content;
+    gap: 9px;
+    overflow: visible;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0;
+}
+#ff-tabs button[role=tab] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 10px 6px;
+    margin: 0;
+    min-height: 46px;
+    min-width: 0;
+    white-space: normal;
+    line-height: 1.3;
+    font-size: 14px;
+    font-weight: 500;
+    border-radius: 8px !important;
+    border: 1px solid var(--ff-rule) !important;
+    color: var(--ff-text);
+    background: linear-gradient(160deg,#ffffff06,transparent 55%),var(--ff-panel);
+    box-shadow: var(--ff-shadow) !important;
+    transition: background-color var(--ff-motion), border-color var(--ff-motion), color var(--ff-motion), transform var(--ff-motion);
+}
+#ff-tabs .tab-container::after, #ff-tabs button[role=tab]::after { content: none !important }
+#ff-tabs button[role=tab][aria-selected=true] {
+    color: var(--ff-ink);
+    background: linear-gradient(110deg,#b71c1c12,transparent 75%),var(--ff-tint);
+    border-color: var(--ff-selected) !important;
+    box-shadow: inset 0 1px 0 #ffffff0f, 0 2px 6px #b71c1c0c !important;
+    font-weight: 600;
+}
+#ff-tabs .tab-container button[role=tab]::before { width: 19px; height: 19px }
+#ff-tabs button[role=tab][aria-selected=true]::before { color: var(--ff-alert) }
+#ff-tabs > [role=tabpanel] { background: transparent; padding: 10px 0 0; border: 0 }
+#ff-tabs .ff-intro h1, #ff-tabs .tabitem > .column > .block:first-child .prose h2 {
+    font: 620 clamp(25px,2.7vw,32px)/1.2 "Segoe UI", system-ui, sans-serif;
+    letter-spacing: -.035em;
+    margin: 0;
+    color: var(--ff-ink);
+}
+.ff-intro { gap: 15px; margin: 0 0 6px; flex-wrap: wrap }
+.ff-intro span { align-self: flex-end; padding-bottom: 2px }
+.ff-intro p { margin: 7px 0 0; color: var(--ff-text); font-size: 15px; line-height: 1.5 }
+#ff-tabs .prose h3 { font-weight: 600; letter-spacing: -.015em; color: var(--ff-ink) }
+
+/* A consistent action hierarchy for the review, draft, batch and system tabs. */
+#ff-tabs :is(button.primary, button.secondary, .ff-download), #ff-tabs .ff-upload .label-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    min-height: 42px;
+    padding: 9px 16px;
+    font: 600 14px/1.35 "Segoe UI", system-ui, sans-serif;
+    letter-spacing: -.01em;
+    border: 1px solid var(--ff-edge);
+    border-radius: 7px;
+    color: var(--ff-ink);
+    background: var(--ff-panel);
+    box-shadow: var(--ff-shadow);
+    transition: background-color var(--ff-motion), border-color var(--ff-motion), box-shadow var(--ff-motion), transform var(--ff-motion);
+}
+#ff-tabs :is(button.primary, .ff-download:not(.ff-csv)) {
+    background-color: var(--ff-accent);
+    background-image: linear-gradient(115deg,transparent 28%,#ffffff26 46%,transparent 64%),linear-gradient(to bottom,#ffffff0e,transparent);
+    background-size: 255% 100%,100% 100%;
+    background-position: 110% 0,0 0;
+    background-repeat: no-repeat;
+    border-color: #9e1515;
+    color: #fff;
+    box-shadow: inset 0 1px 0 #ffffff25, 0 2px 4px #460a0a22;
+}
+.dark #ff-tabs :is(button.primary:enabled,.ff-download:not(.ff-csv)) { border-color: #da4040 }
+#ff-tabs :is(button.primary,button.secondary):disabled {
+    color: var(--ff-muted);
+    background: var(--ff-hover);
+    border-color: var(--ff-rule);
+    opacity: .8;
+    box-shadow: none;
+    cursor: not-allowed;
+}
+#ff-tabs .ff-download { margin: 0 10px 10px 0 }
+#ff-tabs button.ff-clear { color: var(--ff-alert); min-height: 38px }
+#ff-tabs .label-wrap { font-weight: 500; color: var(--ff-ink) }
+#ff-tabs .label-wrap > .icon {
+    font-size: 0;
+    width: 12px;
+    height: 12px;
+    transform: rotate(0) !important;
+}
+#ff-tabs .label-wrap > .icon::after {
+    content: "";
+    display: block;
+    width: 8px;
+    height: 8px;
+    margin: 0 2px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(45deg);
+}
+#ff-tabs .label-wrap.open > .icon::after { transform: translateY(3px) rotate(225deg) }
+#ff-tabs .label-wrap:focus-visible { outline-offset: -2px }
+#ff-tabs .ff-upload.block { padding: 0; margin: 0; border: 0; background: transparent; flex: 0 1 max-content; width: auto; overflow: visible !important }
+#ff-tabs .ff-upload .label-wrap { width: auto; justify-content: flex-start }
+#ff-tabs .ff-upload .label-wrap > span:last-child { margin-left: 2px }
+#ff-tabs .ff-actions {
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-top: auto;
+}
+#ff-tabs .ff-actions button.primary { margin-left: auto }
+#ff-tabs .ff-upload:has(> .label-wrap.open) { flex-basis: 100% }
+#ff-tabs .ff-upload .form { margin-top: 12px }
+/* Narrow report columns occur on phones and again in the two-column tablet layout. */
+@media (max-width: 456px), (min-width: 720px) and (max-width: 930px) {
+    #ff-tabs .ff-actions :is(.ff-upload,button.primary) { flex-basis: 100% }
+    #ff-tabs .ff-actions .label-wrap { width: 100%; justify-content: center }
+}
+
+/* Review workspace */
+.gradio-container .ff-card {
+    padding: clamp(18px,2.1vw,26px);
+    background: var(--ff-panel);
+    border: 1px solid var(--ff-rule);
+    box-shadow: var(--ff-shadow);
+    border-radius: 12px;
+    min-width: 0 !important;
+}
+.gradio-container .ff-review { gap: 20px }
+#ff-tabs .ff-review:has(.ff-editor:not([style*="display: none"])) { align-items: stretch }
+.gradio-container .ff-review > div { max-width: 100%; min-width: min(335px,100%) !important }
+#ff-tabs .ff-review .ff-editor, #ff-tabs .ff-instructions { flex-grow: 1 }
+#ff-tabs .ff-card .ff-editor { min-width: 0 !important }
+#ff-tabs .ff-step {
+    gap: 11px;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -.025em;
+    margin: 0;
+    line-height: 1.4;
+    color: var(--ff-ink);
+}
+.ff-step span {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 26px;
+    background: var(--ff-hover);
+    border: 1px solid var(--ff-rule);
+    color: var(--ff-text);
+    border-radius: 6px;
+    font: 600 13px/1 Consolas, monospace;
+    letter-spacing: .01em;
+}
+#ff-tabs .ff-card .form, #ff-tabs .ff-card .form > .block {
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+    background: transparent;
+    border-radius: 0;
+    overflow: visible;
+}
+#ff-tabs .ff-card .form { gap: 12px }
+#ff-tabs .ff-card .form .block { min-width: 0 }
+#ff-tabs .ff-card .ff-text textarea, #ff-tabs .ff-source {
+    font: 14px/1.65 Consolas,"Cascadia Mono",monospace !important;
+    padding: 16px;
+    color: var(--ff-ink);
+    font-variant-numeric: tabular-nums;
+}
+#ff-tabs .ff-card .ff-text textarea { min-height: 264px; margin-top: 5px }
+.ff-card .ff-guide p, .ff-caption p, .ff-card .prose p, .ff-card .prose {
+    color: var(--ff-text);
+    font-size: 14px;
+    line-height: 1.55;
+}
+#ff-tabs .ff-guide p { margin: 10px 0 0 }
+#ff-tabs .ff-guide .ff-step { border-top: 1px solid var(--ff-rule); padding-top: 21px }
+.ff-example {
+    background: radial-gradient(ellipse at 2% 2%,#b71c1c0b,transparent 58%),var(--ff-field);
+    border: 1px solid var(--ff-rule);
+    border-radius: 9px;
+    padding: 15px 17px;
+    margin: 17px 0 21px;
+}
+.ff-measurement { flex-wrap: wrap; gap: 10px 12px }
+.ff-tube { width: 39px; height: 39px; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; color: var(--ff-text) }
+.ff-measurement small {
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    line-height: 1.3;
+    letter-spacing: .09em;
+    color: var(--ff-muted);
+}
+.ff-measurement strong { display: block; font-size: 17px; font-weight: 600; letter-spacing: -.02em; line-height: 1.5 }
+.ff-measurement strong span { margin-left: 6px; font-variant-numeric: tabular-nums }
+.ff-issue {
+    gap: 6px;
+    margin-left: auto;
+    color: var(--ff-alert);
+    background: var(--ff-tint);
+    border: 1px solid var(--ff-alert-edge);
+    padding: 4px 9px;
+    border-radius: 20px;
+    font-size: 12px;
+    line-height: 1.35;
+    font-weight: 600;
+}
+.ff-issue svg { width: 15px; height: 15px }
+@media (max-width: 405px), (min-width: 720px) and (max-width: 855px) {
+    .ff-measurement { column-gap: 8px }
+    .ff-measurement strong { font-size: 16px }
+    .ff-measurement .ff-tube { width: 30px; height: 30px }
+}
+@media (max-width: 358px), (min-width: 720px) and (max-width: 766px) {
+    .ff-measurement .ff-issue { margin-left: 38px; margin-right: auto }
+}
+.ff-example b { color: var(--ff-ink); font-weight: 600 }
+.ff-guide .ff-formats {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    column-gap: 13px;
+    row-gap: 8px;
+    align-items: baseline;
+    margin: 14px 0;
+}
+.ff-formats dt { font: 600 12px/1.5 Consolas,monospace; color: var(--ff-ink) }
+.ff-formats dd { margin: 0; font-size: 13px; line-height: 1.45; color: var(--ff-text) }
+#ff-tabs .ff-guide .ff-scope, .gradio-container .ff-caption p, .ff-keys {
+    font-size: 13px;
+    color: var(--ff-muted);
+    line-height: 1.55;
+}
+.gradio-container .ff-limits { margin-top: 2px }
+.ff-summary { color: var(--ff-ink); background: var(--ff-field); border-radius: 7px }
+#ff-tabs .ff-source {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border: 1px solid var(--ff-rule);
+    background: var(--ff-field);
+    border-radius: 8px;
+    margin: 14px 0 0;
+}
+#ff-tabs .ff-source mark { background: var(--ff-tint); color: var(--ff-alert); padding: 3px 4px; border-radius: 4px }
+.ff-card details > summary { cursor: pointer; font-weight: 600; padding-block: 8px }
+.ff-card details li { overflow-wrap: anywhere }
+.ff-keys { display: flex; flex-wrap: wrap; gap: 10px 22px }
+.ff-keys kbd { font: 12px/1.5 Consolas, monospace; color: var(--ff-ink); padding: 2px 5px; background: var(--ff-hover); border: 1px solid var(--ff-edge); border-radius: 4px }
+#ff-tabs .ff-suggestion { align-items: center }
+#ff-tabs .ff-suggestion:has(.prose:empty) { display: none }
+#ff-tabs .ff-review-feedback:not(:has(.ff-validation)) { display: none }
+#ff-tabs .ff-validation {
+    background: var(--ff-tint);
+    color: var(--ff-alert);
+    padding: 10px 13px;
+    border-radius: 7px;
+    font: 600 14px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+#ff-tabs .ff-review-side:has(.ff-validation[data-field="unit"]) #lab-unit textarea,
+#ff-tabs .ff-review-side:has(.ff-validation[data-field="value"]) #lab-value textarea {
+    box-shadow: inset 0 0 0 1.5px var(--ff-alert) !important;
+}
+/* Lead with source facts. The detailed JSON remains in native disclosures. */
+#ff-tabs .ff-results { gap: 10px }
+#ff-tabs .ff-results > .block:has(> .label-wrap) {
+    border: 1px solid var(--ff-rule);
+    padding: 12px 16px;
+    background: var(--ff-panel);
+}
+#ff-tabs .ff-results .label-wrap { font-size: 13px; color: var(--ff-text) }
+#ff-tabs .ff-results .label-wrap:hover { color: var(--ff-ink) }
+#ff-tabs .ff-result, #ff-tabs .ff-result-message {
+    color: var(--ff-text);
+    background: var(--ff-panel);
+    border: 1px solid var(--ff-rule);
+    border-radius: 11px;
+    overflow-wrap: anywhere;
+    font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+#ff-tabs .ff-result-message { margin: 0; padding: 20px; white-space: pre-line }
+#ff-tabs .ff-result { padding: 19px 21px 0; overflow: hidden }
+#ff-tabs .ff-result header, #ff-tabs .ff-patient {
+    display: flex;
+    align-items: center;
+    gap: 8px 14px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+}
+#ff-tabs .ff-result header h3 { margin: 0; font-size: 19px; line-height: 1.3 }
+#ff-tabs .ff-result header span {
+    color: var(--ff-text);
+    background: var(--ff-hover);
+    border: 1px solid var(--ff-rule);
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 600;
+}
+#ff-tabs .ff-patient {
+    justify-content: start;
+    margin: 15px 0;
+    padding: 11px 14px;
+    background: var(--ff-field);
+    border-radius: 7px;
+}
+#ff-tabs .ff-patient strong { color: var(--ff-ink); font-size: 16px; font-weight: 600 }
+#ff-tabs .ff-result dl { display: grid; gap: 12px 18px; grid-template-columns: minmax(74px,28%) 1fr; margin: 0 }
+#ff-tabs .ff-result dd { margin: 0; color: var(--ff-ink); font-weight: 500 }
+#ff-tabs .ff-result .ff-origin { color: var(--ff-muted); font-size: 13px; margin: -4px 0 12px }
+#ff-tabs .ff-result table { width: 100%; margin: 12px 0 0; border-collapse: collapse; font-size: 14px; table-layout: fixed }
+#ff-tabs .ff-result :is(table, thead, tbody, tr) { border: none !important; box-shadow: none }
+#ff-tabs .ff-result tbody tr:last-child td { border-bottom: none }
+#ff-tabs .ff-result details { border-top: 1px solid var(--ff-rule); margin-top: 12px; padding-top: 10px }
+#ff-tabs .ff-result summary { cursor: pointer; font-size: 13px; font-weight: 500; color: var(--ff-text) }
+#ff-tabs .ff-result summary:hover { background-color: var(--ff-hover); border-radius: 4px }
+#ff-tabs .ff-result details th:first-child { width: 54px }
+#ff-tabs .ff-result :is(th,td) {
+    text-align: left;
+    vertical-align: top;
+    padding: 7px 8px 7px 0;
+    background: none;
+    border: 0;
+    border-bottom: 1px solid var(--ff-rule);
+    font-variant-numeric: tabular-nums;
+    color: var(--ff-ink);
+}
+#ff-tabs .ff-result :is(h4,th) { margin: 13px 0 3px; font-size: 13px; font-weight: 600; color: var(--ff-muted) }
+#ff-tabs .ff-result ul { margin: 0; padding: 0; list-style: none }
+#ff-tabs .ff-result li { margin: 2px 0; color: var(--ff-ink); list-style: none }
+#ff-tabs .ff-result footer {
+    display: block;
+    border-top: 1px solid var(--ff-rule);
+    margin: 16px -21px 0;
+    background: var(--ff-field);
+    color: var(--ff-text);
+    padding: 12px 21px;
+    font-size: 13px;
+}
+#ff-tabs .ff-card .ff-result { margin-bottom: 16px }
+@media (max-width: 480px) {
+    #ff-tabs .ff-result { padding: 14px 14px 0 }
+    #ff-tabs .ff-result footer { margin-inline: -14px; padding-inline: 14px }
+    #ff-tabs .ff-result table { font-size: 13px }
+}
+.ff-settings { display: grid; grid-template-columns: 2fr 3fr; gap: 12px; color: var(--ff-ink) }
+.ff-settings dd { margin: 0; color: var(--ff-text) }
+
+/* Monochrome icons follow the control's foreground in either theme. */
+#ff-lab-button { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3h6m-5 0v7l-6 9q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10'/%3E%3C/svg%3E") }
+#ff-notes-button { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16M4 10h10M4 15h16M4 20h10'/%3E%3C/svg%3E") }
+#ff-files-button { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 7V5a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7zm0 3h20'/%3E%3C/svg%3E") }
+#ff-images-button { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0'/%3E%3C/svg%3E") }
+#ff-scale-button { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 20h18M5 16v-6m7 6V3m7 13v-4'/%3E%3C/svg%3E") }
+#ff-batch-button { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5'/%3E%3C/svg%3E") }
+#ff-system-button { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0m7 10a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0'/%3E%3C/svg%3E") }
+#ff-tabs .ff-upload .label-wrap { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 16V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4'/%3E%3C/svg%3E") }
+#ff-tabs .primary { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 12h16m-7-7 7 7-7 7'/%3E%3C/svg%3E") }
+#ff-tabs #lab-approve { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 12 5 5L20 6'/%3E%3C/svg%3E") }
+#ff-tabs #lab-hold { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 5v14m8-14v14'/%3E%3C/svg%3E") }
+#ff-tabs .ff-download, #ff-tabs #lab-export { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4'/%3E%3C/svg%3E") }
+#ff-tabs .ff-refresh, #ff-tabs .ff-reset { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5v6h6M3 11a9 9 0 1 1 2 7'/%3E%3C/svg%3E") }
+#ff-tabs .ff-clear { --ff-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7'/%3E%3C/svg%3E") }
+#ff-tabs :is(button[role=tab],.ff-upload .label-wrap,.ff-download,.ff-refresh,.ff-reset,.ff-clear,#lab-hold)::before,
+#ff-tabs button.primary::after {
+    content: "";
+    display: inline-block;
+    width: 17px;
+    height: 17px;
+    flex: none;
+    mask: var(--ff-icon) center / contain no-repeat;
+    background: currentColor;
+    transition: transform 230ms cubic-bezier(.2,.8,.25,1), color var(--ff-motion);
+}
+#ff-tabs :is(#lab-approve,#lab-export)::after { order: -1 }
+@media (hover:hover) {
+    #ff-tabs button[role=tab]:not([aria-selected=true]):hover { background-color: var(--ff-hover); border-color: var(--ff-edge) !important; color: var(--ff-ink) }
+    #ff-tabs button[role=tab]:hover::before { color: var(--ff-alert) }
+    #ff-tabs :is(button.primary:enabled,.ff-download:not(.ff-csv)):hover {
+        background-color: #c52525;
+        border-color: #e45151;
+        box-shadow: inset 0 1px 0 #ffffff35,0 3px 12px #b71c1c38;
+    }
+    #ff-tabs :is(button.secondary:enabled,.ff-csv,.ff-upload .label-wrap):hover {
+        background: var(--ff-hover);
+        border-color: var(--ff-muted);
+        color: var(--ff-ink);
+    }
+    #ff-tabs button.ff-clear:hover { color: var(--ff-alert); border-color: var(--ff-alert-edge); background: var(--ff-tint) }
+}
+@keyframes ff-glint { from { background-position: 110% 0,0 0 } to { background-position: -12% 0,0 0 } }
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+    #ff-tabs :is(button.primary:enabled,.ff-download:not(.ff-csv)):hover { animation: ff-glint 650ms ease-out both }
+    #ff-tabs :is(button[role=tab],button.primary:enabled,button.secondary:enabled,.ff-download,.ff-upload .label-wrap):hover { transform: translateY(-1px) }
+    #ff-tabs button.primary:enabled:hover::after { transform: translateX(3px) }
+    #ff-tabs button[role=tab]:hover::before, #ff-tabs #lab-approve:hover::after { transform: translateY(-1px) scale(1.09) }
+    #ff-tabs .ff-upload .label-wrap:hover::before { transform: translateY(-2px) }
+    #ff-tabs .ff-download:hover::before, #ff-tabs #lab-export:enabled:hover::after { transform: translateY(2px) }
+    #ff-tabs :is(.ff-refresh,.ff-reset):hover::before { transform: rotate(-45deg) }
+    #ff-tabs :is(button[role=tab],button.primary:enabled,button.secondary:enabled,.ff-download,.ff-upload .label-wrap):active { transform: translateY(1px); box-shadow: inset 0 1px 4px #0002 }
+}
+@media (prefers-reduced-motion:reduce) {
+    #ff-tabs button, #ff-tabs button::before, #ff-tabs button::after, #ff-tabs .ff-download, #ff-tabs .ff-download::before { transition: none }
+}
+@media (max-width: 1030px) {
+    #ff-tabs button[role=tab] { gap: 6px; padding-inline: 5px; font-size: 13px }
+    #ff-tabs .ff-intro span { margin-left: 0 }
+    .ff-intro { gap: 8px }
+}
+@media (max-width: 930px) {
+    #ff-tabs .tab-container:not(.visually-hidden) {
+        grid-auto-flow: row;
+        grid-template-columns: repeat(3,minmax(0,1fr));
+        gap: 7px;
+    }
+    #ff-tabs button[role=tab]:last-child:nth-child(7) { grid-column: 1 / -1 }
+    #ff-tabs button[role=tab] { min-height: 42px; gap: 8px }
+    .ff-header { gap: 10px }
+    .ff-title { margin-left: 0 }
+    .gradio-container { padding-inline: 18px !important }
+    .ff-example { padding: 14px }
+}
+@media (max-width: 760px) {
+    .ff-header { min-height: 0; gap: 10px; padding-block: 12px; flex-wrap: wrap }
+    .ff-brand { width: 96px; padding: 5px 10px }
+    .ff-brand img { width: 76px; height: 34px }
+    .ff-title { font-size: 15px }
+    .ff-prototype { font-size: 11px }
+    .ff-warning { margin-left: 0 }
+    .gradio-container .ff-review { gap: 14px }
+    #ff-tabs > [role=tabpanel] { padding-top: 5px }
+    #ff-tabs button[role=tab] { padding: 8px }
+    .ff-intro p { font-size: 14px }
+    .ff-intro span { font-size: 12px }
+}
+@media (max-width: 675px) {
+    .ff-warning { width: 100%; font-size: 12px }
+    .ff-header .ff-prototype { margin-left: auto }
+    .gradio-container { padding-inline: 14px !important }
+    .ff-keys { gap: 9px }
+    .ff-settings { grid-template-columns: 1fr; gap: 6px }
+}
+@media (max-width: 540px) {
+    #ff-tabs .tab-container:not(.visually-hidden) { grid-template-columns: repeat(2,minmax(0,1fr)) }
+    #ff-tabs button[role=tab] { justify-content: flex-start; padding-inline: 12px; min-height: 44px }
+}
+@media (max-width: 440px) {
+    .gradio-container .ff-card { padding: 16px }
+    #ff-tabs .ff-card .ff-text textarea, #ff-tabs .ff-source { font-size: 13px !important; padding: 12px }
+    #ff-tabs .ff-card .ff-text textarea { min-height: 208px; height: auto !important }
+    #ff-tabs .ff-card .ff-download { margin-right: 0; width: 100% }
+    .ff-guide .ff-formats { column-gap: 8px }
+}
+@media (max-width: 365px) {
+    #ff-tabs button[role=tab] { padding-inline: 7px; gap: 6px; font-size: 12px }
+    .ff-title { display: none }
+    .ff-header .ff-prototype { margin-left: 0 }
+}

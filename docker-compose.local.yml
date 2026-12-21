@@ -10,6 +10,7 @@ services:
       - "${GRADIO_PORT:-7860}:7860"  # Gradio UI
     environment:
       - PYTHONPATH=/app
+      - FHIRFLAME_ALLOW_CLOUD=${FHIRFLAME_ALLOW_CLOUD:-false}
       - GRADIO_SERVER_NAME=0.0.0.0
       - DEPLOYMENT_TARGET=local
       # Ollama Configuration
@@ -30,7 +31,7 @@ services:
       - ./src:/app/src
       - ./tests:/app/tests
       - ./logs:/app/logs
-      - ./.env:/app/.env
+      - ./.env:/app/.env:ro
       - ./frontend_ui.py:/app/frontend_ui.py
       - ./app.py:/app/app.py
     depends_on:
@@ -56,6 +57,7 @@ services:
       - "${A2A_API_PORT:-8000}:8000"  # A2A API
     environment:
       - PYTHONPATH=/app
+      - FHIRFLAME_ALLOW_CLOUD=${FHIRFLAME_ALLOW_CLOUD:-false}
       - FHIRFLAME_DEV_MODE=${FHIRFLAME_DEV_MODE:-true}
       - FHIRFLAME_API_KEY=${FHIRFLAME_API_KEY:-fhirflame-dev-key}
       - PORT=${A2A_API_PORT:-8000}
@@ -64,7 +66,7 @@ services:
       - AUTH0_AUDIENCE=${AUTH0_AUDIENCE:-}
     volumes:
       - ./src:/app/src
-      - ./.env:/app/.env
+      - ./.env:/app/.env:ro
     networks:
       - fhirflame-local
     command: python -c "from src.mcp_a2a_api import app; import uvicorn; uvicorn.run(app, host='0.0.0.0', port=8000)"
@@ -93,15 +95,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
-    # GPU support (uncomment if NVIDIA GPU available)
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    # Comment out the deploy section above if no GPU available
 
   # Ollama model downloader
   ollama-model-downloader:
@@ -198,12 +191,13 @@ services:
     container_name: fhirflame-tests
     environment:
       - PYTHONPATH=/app
+      - FHIRFLAME_ALLOW_CLOUD=${FHIRFLAME_ALLOW_CLOUD:-false}
       - FHIRFLAME_DEV_MODE=${FHIRFLAME_DEV_MODE:-true}
     volumes:
       - ./src:/app/src
       - ./tests:/app/tests
       - ./test_results:/app/test_results
-      - ./.env:/app/.env
+      - ./.env:/app/.env:ro
     networks:
       - fhirflame-local
     depends_on:

@@ -1,42 +1,42 @@
-#!/usr/bin/env python3
-"""
-Direct workflow orchestrator test
-"""
-import sys
-import asyncio
-sys.path.insert(0, '.')
+"""Digital PDFs should take the local text path without any OCR calls."""
 
-from src.workflow_orchestrator import workflow_orchestrator
+from io import BytesIO
 
-async def test_workflow():
-    print("🔍 Testing workflow orchestrator directly...")
-    
-    # Create a small test PDF bytes (simple mock)
-    test_pdf_bytes = b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000010 00000 n \n0000000053 00000 n \n0000000100 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n149\n%%EOF'
-    
-    try:
-        print(f"📄 Test document size: {len(test_pdf_bytes)} bytes")
-        print("🚀 Calling workflow_orchestrator.process_complete_workflow()...")
-        print()
-        
-        result = await workflow_orchestrator.process_complete_workflow(
-            document_bytes=test_pdf_bytes,
-            user_id="test_user",
-            filename="test.pdf",
-            document_type="clinical_document",
-            use_mistral_ocr=True,  # Enable Mistral OCR
-            use_advanced_llm=True,
-            llm_model="codellama",
-            generate_fhir=False  # Skip FHIR for this test
+import pytest
+from PyPDF2 import PdfWriter
+from PyPDF2.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from src.workflow_orchestrator import WorkflowOrchestrator
+
+
+@pytest.mark.asyncio
+async def test_workflow(monkeypatch):
+    monkeypatch.setenv("FHIRFLAME_ALLOW_CLOUD", "false")
+    writer = PdfWriter()
+    writer.add_blank_page(width=320, height=280)
+    page = writer.pages[0]
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})
+    })
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 14 Tf 40 170 Td (Glucose: 97 mg/dL) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    pdf = BytesIO()
+    writer.write(pdf)
+    workflow = WorkflowOrchestrator()
+    result = await workflow.process_complete_workflow(
+        document_bytes=pdf.getvalue(), filename="test.pdf", document_type="lab_report",
+        use_mistral_ocr=False, generate_fhir=False
+    )
+    assert result["text_extraction"]["extracted_text"].strip() == "[PAGE 1]\nGlucose: 97 mg/dL"
+    assert result["medical_analysis"]["entities_found"] == 1
+    assert not result["fhir_bundle"] and not result["workflow_metadata"]["mistral_ocr_used"]
+    with pytest.raises(ValueError, match="opt-in"):
+        await workflow.process_complete_workflow(
+            document_bytes=pdf.getvalue(), filename="test.pdf", use_mistral_ocr=True
         )
-        
-        print("✅ Workflow completed successfully!")
-        print(f"Result keys: {list(result.keys())}")
-        
-    except Exception as e:
-        print(f"❌ Workflow failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-
-if __name__ == "__main__":
-    asyncio.run(test_workflow())

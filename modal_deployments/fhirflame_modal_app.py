@@ -189,9 +189,9 @@ async def generate_fhir_bundle(entities: Dict[str, List[str]], context: Optional
 async def validate_fhir_compliance(bundle: Dict[str, Any]) -> Dict[str, Any]:
     """Validate FHIR compliance"""
     return {
-        "is_valid": True,
-        "fhir_version": "R4",
-        "compliance_score": 0.95,
+        "is_valid": False,
+        "simulated": True,
+        "errors": ["Demo output only. No validation performed."],
         "validation_time": 0.1
     }
 
@@ -214,7 +214,7 @@ def get_scaling_metrics() -> Dict[str, Any]:
         "gpu_utilization": 0.75,
         "auto_scaling_enabled": True,
         "cost_optimization": "active",
-        "deployment_mode": "production"
+        "deployment_mode": "simulation"
     }
 
 if __name__ == "__main__":

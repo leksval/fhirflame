@@ -8,17 +8,8 @@ testing, and educational purposes only. NOT approved for clinical use, patient d
 or production healthcare environments. Requires proper regulatory evaluation,
 compliance review, and legal assessment before any real-world deployment.
 
-Technology Stack Demonstration:
-- Real-time medical text processing with CodeLlama 13B-Instruct
-- FHIR R4/R5 compliance workflow prototypes
-- Multi-provider AI routing architecture (Ollama, HuggingFace, Modal)
-- Healthcare document processing with OCR capabilities
-- DICOM medical imaging analysis demos
-- Enterprise-grade security patterns (demonstration)
-
-Architecture: Microservices with horizontal auto-scaling patterns
-Security: Healthcare-grade infrastructure patterns (demo implementation)
-Performance: Optimized for demonstration and development workflows
+Lab review and export support FHIR R4. General text and file output is a draft.
+Optional model suggestions are separate from reviewed observations.
 """
 
 import os
@@ -29,8 +20,13 @@ import uuid
 from typing import Dict, Any, Optional
 from pathlib import Path
 
+from deployment_env import configure_hosted_space_defaults
+
+configure_hosted_space_defaults()
+
 # Import our core modules
-from src.workflow_orchestrator import WorkflowOrchestrator
+from src.workflow_orchestrator import WorkflowOrchestrator, process_text
+from src.policy import allow_cloud, allow_ollama
 from src.enhanced_codellama_processor import EnhancedCodeLlamaProcessor
 from src.fhir_validator import FhirValidator
 from src.dicom_processor import dicom_processor
@@ -38,6 +34,7 @@ from src.monitoring import monitor
 
 # Import database module for persistent job tracking
 from database import db_manager
+from rate_limiter import enforce_rate_limit
 
 # Frontend UI components will be imported dynamically to avoid circular imports
 
@@ -143,7 +140,7 @@ class UnifiedJobManager:
                 "failed_files": metrics.get('failed_jobs', 0),
                 "failed_tasks": metrics.get('failed_jobs', 0)
             })
-            print(f"✅ Dashboard synced from PostgreSQL: {metrics}")
+            print("Dashboard synced from saved jobs")
         except Exception as e:
             print(f"⚠️ Failed to sync dashboard from PostgreSQL: {e}")
         
@@ -192,9 +189,9 @@ class UnifiedJobManager:
             self.jobs_database["queue_statistics"]["active_tasks"] += 1
             self.dashboard_state["last_update"] = timestamp
             
-            print(f"✅ Job {job_id[:8]} added to PostgreSQL: {name[:30]}...")
+            print(f"Job {job_id[:8]} recorded")
         else:
-            print(f"❌ Failed to add job {job_id[:8]} to PostgreSQL")
+            print(f"Failed to save job {job_id[:8]}")
         
         return job_id
         
@@ -246,12 +243,13 @@ class UnifiedJobManager:
             
             # Update dashboard state
             self.dashboard_state["active_tasks"] = max(0, self.dashboard_state["active_tasks"] - 1)
-            self.dashboard_state["total_files"] += 1
+            if updates["status"] != "cancelled":
+                self.dashboard_state["total_files"] += 1
             
             if success:
                 self.dashboard_state["successful_files"] += 1
                 self.jobs_database["queue_statistics"]["completed_tasks"] += 1
-            else:
+            elif updates["status"] != "cancelled":
                 self.dashboard_state["failed_files"] += 1
                 self.dashboard_state["failed_tasks"] += 1
                 self.jobs_database["queue_statistics"]["failed_tasks"] += 1
@@ -281,8 +279,8 @@ class UnifiedJobManager:
             self.dashboard_state["last_update"] = completion_time
             
             # Log completion for debugging
-            status_icon = "✅" if success else "❌" if not metrics.get("cancelled", False) else "⏹️"
-            print(f"{status_icon} Job {job_id[:8]} completed in PostgreSQL: {job_name[:30]}... - Success: {success}")
+            status_icon = "⏹️" if updates["status"] == "cancelled" else "✅" if success else "❌"
+            print(f"{status_icon} Job {job_id[:8]} completed. Success: {success}")
         else:
             print(f"❌ Failed to update job {job_id[:8]} in PostgreSQL")
                 
@@ -325,12 +323,14 @@ class UnifiedJobManager:
                 break
                 
     def get_dashboard_status(self) -> str:
-        """Get current dashboard status string"""
-        if self.dashboard_state["total_files"] == 0:
-            return "📊 No files processed yet"
-        
-        return f"📊 Files: {self.dashboard_state['total_files']} | Success: {self.dashboard_state['successful_files']} | Failed: {self.dashboard_state['failed_files']} | Active: {self.dashboard_state['active_tasks']}"
-    
+        """Show persisted jobs only. Sample batches have their own progress display."""
+        metrics = db_manager.get_dashboard_metrics()
+        return (
+            f"{metrics['successful_jobs']} successful · {metrics['failed_jobs']} failed · "
+            f"{metrics['active_jobs']} active"
+            + (f" · {metrics['cancelled_jobs']} cancelled" if metrics.get('cancelled_jobs') else "")
+        )
+
     def get_dashboard_metrics(self) -> list:
         """Get file processing metrics for DataFrame display from PostgreSQL"""
         # Get metrics directly from PostgreSQL database
@@ -349,17 +349,13 @@ class UnifiedJobManager:
         self.dashboard_state["active_tasks"] = active_jobs
         
         success_rate = (success_jobs / max(1, completed_jobs)) * 100 if completed_jobs else 0
-        last_update = self.dashboard_state["last_update"] or "Never"
-        
-        print(f"🔍 DEBUG get_dashboard_metrics from PostgreSQL: Total={total_jobs}, Completed={completed_jobs}, Success={success_jobs}, Failed={failed_jobs}, Active={active_jobs}")
-        
         return [
-            ["Total Files", completed_jobs],
-            ["Success Rate", f"{success_rate:.1f}%"],
-            ["Failed Files", failed_jobs],
-            ["Completed Files", success_jobs],
-            ["Active Tasks", active_jobs],
-            ["Last Update", last_update]
+            ["Saved jobs", total_jobs],
+            ["Completed", completed_jobs],
+            ["Failed", failed_jobs],
+            *([["Cancelled", metrics["cancelled_jobs"]]] if metrics.get("cancelled_jobs") else []),
+            ["Active", active_jobs],
+            ["Job success rate", f"{success_rate:.1f}%" if completed_jobs else "No completed jobs"],
         ]
 
     def get_processing_queue(self) -> list:
@@ -371,50 +367,25 @@ class UnifiedJobManager:
         ]
 
     def get_jobs_history(self) -> list:
-        """Get comprehensive jobs history for DataFrame display from PostgreSQL"""
+        """Return recent saved jobs regardless of the database backend."""
         jobs_data = []
-        
-        # Get jobs from PostgreSQL database
         recent_jobs = db_manager.get_jobs_history(limit=20)
-        
-        print(f"🔍 DEBUG get_jobs_history from PostgreSQL: Retrieved {len(recent_jobs)} jobs")
-        
-        if recent_jobs:
-            print(f"🔍 DEBUG: Sample jobs from PostgreSQL:")
-            for i, job in enumerate(recent_jobs[:3]):
-                status = job.get('status', 'unknown')
-                success = job.get('success', None)
-                print(f"  Job {i}: {job.get('name', 'Unknown')[:20]} | Status: {status} | Success: {success} | Type: {job.get('job_type', 'Unknown')}")
-        
-        # Process jobs from PostgreSQL
         for job in recent_jobs:
             job_type = job.get("job_type", "Unknown")
             job_name = job.get("name", "Unknown")
             
-            # Determine job category
-            if job_type == "batch":
-                category = "🔄 Batch Job"
-            elif job_type == "text":
-                category = "📝 Text Processing"
-            elif job_type == "dicom":
-                category = "🏥 DICOM Analysis"
-            elif job_type == "file":
-                category = "📄 Document Processing"
-            else:
-                category = "⚙️ Processing"
-
-            # Determine status with better handling
+            category = {"batch": "Batch", "text": "Text", "dicom": "DICOM",
+                        "file": "File"}.get(job_type, "Other")
+            # SQLite returns 1/0, while PostgreSQL returns booleans.
             if job.get("status") == "cancelled":
-                status = "⏹️ Cancelled"
-            elif job.get("success") is True:
-                status = "✅ Success"
-            elif job.get("success") is False:
-                status = "❌ Failed"
+                status = "Cancelled"
             elif job.get("status") == "processing":
-                status = "🔄 Processing"
+                status = "Processing"
+            elif job.get("success") is not None:
+                status = "Success" if job["success"] else "Failed"
             else:
-                status = "⏳ Pending"
-                
+                status = "Pending"
+
             job_row = [
                 job_name,
                 category,
@@ -422,9 +393,6 @@ class UnifiedJobManager:
                 job.get("processing_time", "N/A")
             ]
             jobs_data.append(job_row)
-            print(f"🔍 DEBUG: Added PostgreSQL job row: {job_row}")
-        
-        print(f"🔍 DEBUG: Final jobs_data length from PostgreSQL: {len(jobs_data)}")
         return jobs_data
 
 # Create global instance
@@ -476,7 +444,7 @@ def _check_ollama_service():
     import os
     
     ollama_url = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-    use_real_ollama = os.getenv("USE_REAL_OLLAMA", "true").lower() == "true"
+    use_real_ollama = allow_ollama()
     model_name = os.getenv("OLLAMA_MODEL", "codellama:13b-instruct")
     
     if not use_real_ollama:
@@ -608,185 +576,51 @@ def get_current_model_display():
         return "CodeLlama 13B-Instruct"  # Default fallback
 
 def get_simple_agent_status():
-    """Get comprehensive system status including APIs and configurations"""
-    global codellama, enhanced_codellama, fhir_validator, workflow_orchestrator
-    
-    # Core component status
-    codellama_status = "✅ Ready" if codellama is not None else "⏳ On-demand loading"
-    enhanced_status = "✅ Ready" if enhanced_codellama is not None else "⏳ On-demand loading"
-    fhir_status = "✅ Ready" if fhir_validator is not None else "⏳ On-demand loading"
-    workflow_status = "✅ Ready" if workflow_orchestrator is not None else "⏳ On-demand loading"
-    dicom_status = "✅ Available" if dicom_processor else "❌ Not available"
-    
-    # API and service status
-    mistral_api_key = os.getenv("MISTRAL_API_KEY", "")
-    mistral_status = "✅ Configured" if mistral_api_key else "❌ Missing API key"
-    
-    # Use enhanced processor availability check for Ollama
-    ollama_status = "❌ Not available locally"
-    try:
-        # Check using the same logic as enhanced processor
-        ollama_url = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-        use_real_ollama = os.getenv("USE_REAL_OLLAMA", "true").lower() == "true"
-        
-        if use_real_ollama:
-            import requests
-            # Try both docker service name and localhost
-            urls_to_try = [ollama_url]
-            if "ollama:11434" in ollama_url:
-                urls_to_try.append("http://localhost:11434")
-            elif "localhost:11434" in ollama_url:
-                urls_to_try.append("http://ollama:11434")
-                
-            for url in urls_to_try:
-                try:
-                    response = requests.get(f"{url}/api/version", timeout=2)
-                    if response.status_code == 200:
-                        ollama_status = "✅ Available"
-                        break
-                except:
-                    continue
-                    
-            # If configured but can't reach, assume it's starting up
-            if ollama_status == "❌ Not available locally" and use_real_ollama:
-                ollama_status = "⚠️ Configured (starting up)"
-    except:
-        pass
-    
-    # DICOM processing status
-    try:
-        import pydicom
-        dicom_lib_status = "✅ pydicom available"
-    except ImportError:
-        dicom_lib_status = "⚠️ pydicom not installed (fallback mode)"
-    
-    # Modal Labs status
-    modal_token = os.getenv("MODAL_TOKEN_ID", "")
-    modal_status = "✅ Configured" if modal_token else "❌ Not configured"
-    
-    # HuggingFace status using enhanced processor logic
-    hf_token = os.getenv("HF_TOKEN", "")
-    if not hf_token:
-        hf_status = "❌ No token (set HF_TOKEN)"
-    elif not hf_token.startswith("hf_"):
-        hf_status = "❌ Invalid token format"
-    else:
-        try:
-            # Use the same validation as enhanced processor
-            from huggingface_hub import HfApi
-            api = HfApi(token=hf_token)
-            user_info = api.whoami()
-            if user_info and 'name' in user_info:
-                hf_status = f"✅ Authenticated as {user_info['name']}"
-            else:
-                hf_status = "❌ Authentication failed"
-        except ImportError:
-            hf_status = "❌ huggingface_hub not installed"
-        except Exception as e:
-            hf_status = f"❌ Error: {str(e)[:30]}..."
-    
-    status_html = f"""
-    <div class="system-status-container" style="padding: 20px; border-radius: 8px; border: 1px solid var(--border-color-primary, #e5e7eb); background: var(--background-fill-primary, #ffffff); color: var(--body-text-color, #374151);">
-        <h3 style="color: var(--body-text-color, #374151); margin-bottom: 20px;">🔧 System Components Status</h3>
-        
-        <div style="margin-bottom: 15px;">
-            <h4 style="color: var(--body-text-color-subdued, #6b7280); margin-bottom: 8px;">Core Processing Components</h4>
-            <p><strong>CodeLlama Processor:</strong> <span style="color: #059669;">{codellama_status}</span></p>
-            <p><strong>Enhanced Processor:</strong> <span style="color: #059669;">{enhanced_status}</span></p>
-            <p><strong>FHIR Validator:</strong> <span style="color: #059669;">{fhir_status}</span></p>
-            <p><strong>Workflow Orchestrator:</strong> <span style="color: #059669;">{workflow_status}</span></p>
-            <p><strong>DICOM Processor:</strong> <span style="color: #059669;">{dicom_status}</span></p>
-        </div>
-        
-        <div style="margin-bottom: 15px;">
-            <h4 style="color: var(--body-text-color-subdued, #6b7280); margin-bottom: 8px;">AI Provider APIs</h4>
-            <p><strong>Mistral API:</strong> <span style="color: {'#059669' if mistral_api_key else '#dc2626'};">{mistral_status}</span></p>
-            <p><strong>Ollama Local:</strong> <span style="color: {'#059669' if '✅' in ollama_status else '#dc2626'};">{ollama_status}</span></p>
-            <p><strong>Modal Labs GPU:</strong> <span style="color: {'#059669' if modal_token else '#dc2626'};">{modal_status}</span></p>
-            <p><strong>HuggingFace API:</strong> <span style="color: {'#059669' if hf_token else '#dc2626'};">{hf_status}</span></p>
-        </div>
-        
-        <div style="margin-bottom: 15px;">
-            <h4 style="color: var(--body-text-color-subdued, #6b7280); margin-bottom: 8px;">Medical Processing</h4>
-            <p><strong>DICOM Library:</strong> <span style="color: {'#059669' if '✅' in dicom_lib_status else '#B71C1C'};">{dicom_lib_status}</span></p>
-            <p><strong>FHIR R4 Compliance:</strong> <span style="color: #059669;">✅ Active</span></p>
-            <p><strong>FHIR R5 Compliance:</strong> <span style="color: #059669;">✅ Active</span></p>
-            <p><strong>Medical Entity Extraction:</strong> <span style="color: #059669;">✅ Ready</span></p>
-            <p><strong>OCR Processing:</strong> <span style="color: #059669;">✅ Integrated</span></p>
-        </div>
-        
-        <div>
-            <h4 style="color: var(--body-text-color-subdued, #6b7280); margin-bottom: 8px;">System Status</h4>
-            <p><strong>Overall Status:</strong> <span style="color: #16a34a;">🟢 Operational</span></p>
-            <p><strong>Current Model:</strong> <span style="color: #2563eb;">{get_current_model_display()}</span></p>
-            <p><strong>Processing Mode:</strong> <span style="color: #2563eb;">Multi-Provider Dynamic Scaling</span></p>
-            <p><strong>Architecture:</strong> <span style="color: #2563eb;">Lazy Loading + Frontend/Backend Separation</span></p>
-        </div>
-    </div>
-    """
-    return status_html
+    """Report configured capabilities without claiming provider uptime or clinical compliance."""
+    import shutil
+    from importlib.util import find_spec
+
+    cloud = allow_cloud()
+    validator = bool(os.getenv("FHIRFLAME_VALIDATOR_URL"))
+    profile = bool(os.getenv("FHIRFLAME_BUNDLE_PROFILE"))
+    profile_status = "Not configured"
+    if validator and profile:
+        profile_status = "Required on bundle validation"
+    elif validator or profile:
+        profile_status = "Incomplete configuration · export blocked"
+    tools = [
+        ("Lab review", "Server-side rules"),
+        ("FHIR", "R4 structure and selected bundle rules"),
+        ("Bundle profile", profile_status),
+        ("Terminology", "Unchecked"),
+        ("DICOM metadata", "Installed" if find_spec("pydicom") else "Missing pydicom"),
+        ("Tesseract OCR", "Installed" if shutil.which("tesseract") else "Executable missing"),
+        ("Poppler for scans", "Installed" if shutil.which("pdftoppm") and shutil.which("pdfinfo") else "Executables missing"),
+        ("Ollama suggestions", "Enabled" if allow_ollama() else "Off"),
+        ("Cloud processing", "Opted in" if cloud else "Off"),
+    ]
+    if cloud:
+        for label, keys in [
+            ("Mistral OCR", ["MISTRAL_API_KEY"]),
+            ("Hugging Face", ["HF_TOKEN"]),
+            ("Modal", ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "MODAL_ENDPOINT_URL"]),
+        ]:
+            configured = all(os.getenv(key) for key in keys)
+            tools.append((label, "Configured" if configured else "Not configured"))
+    return "<dl class='ff-settings'>" + "".join(
+        f"<dt>{label}</dt><dd>{value}</dd>" for label, value in tools
+    ) + "</dl>"
+
 
 # Processing Functions
 async def _process_text_async(text, enable_fhir):
-    """Async text processing that can be cancelled"""
-    global cancellation_flags, running_tasks
-    
-    # Check for cancellation before processing
     if cancellation_flags["text_task"]:
-        raise asyncio.CancelledError("Text processing cancelled")
-    
-    # Use Enhanced CodeLlama processor directly (with our Ollama fixes)
-    try:
-        processor = get_enhanced_codellama()
-        method_name = "Enhanced CodeLlama (Multi-Provider)"
-        
-        result = await processor.process_document(
-            medical_text=text,
-            document_type="clinical_note",
-            extract_entities=True,
-            generate_fhir=enable_fhir
-        )
-        
-        # Check for cancellation after processing
-        if cancellation_flags["text_task"]:
-            raise asyncio.CancelledError("Text processing cancelled")
-        
-        # Get the actual provider used from the result
-        actual_provider = result.get("provider_metadata", {}).get("provider_used", "Enhanced Processor")
-        method_name = f"Enhanced CodeLlama ({actual_provider.title()})"
-        
-        return result, method_name
-        
-    except Exception as e:
-        print(f"⚠️ Enhanced CodeLlama processing failed: {e}")
-        
-        # If enhanced processor fails, try basic CodeLlama as fallback
-        try:
-            processor = get_codellama()
-            method_name = "CodeLlama (Basic Fallback)"
-            
-            result = await processor.process_document(
-                medical_text=text,
-                document_type="clinical_note",
-                extract_entities=True,
-                generate_fhir=enable_fhir
-            )
-            
-            # Check for cancellation after processing
-            if cancellation_flags["text_task"]:
-                raise asyncio.CancelledError("Text processing cancelled")
-            
-            return result, method_name
-            
-        except Exception as fallback_error:
-            print(f"❌ HuggingFace fallback also failed: {fallback_error}")
-            # Return a basic result structure instead of raising exception
-            return {
-                "extracted_data": {"error": "Processing failed", "patient": "Unknown Patient", "conditions": [], "medications": []},
-                "metadata": {"model_used": "error_fallback", "processing_time": 0}
-            }, "Error (Both Failed)"
+        raise asyncio.CancelledError()
+    result = await process_text(text, generate_fhir=enable_fhir)
+    return result, result["metadata"]["model_used"]
 
-def process_text_only(text, enable_fhir=True):
+
+def process_text_only(text, enable_fhir=True, user_id=None, access_password=None):
     """Process text with CodeLlama processor"""
     global cancellation_flags, running_tasks
     
@@ -794,11 +628,17 @@ def process_text_only(text, enable_fhir=True):
     
     if not text.strip():
         return "❌ Please enter some medical text", {}, {}
+
+    rate_limit_error = enforce_rate_limit(
+        user_id, action="process", access_password=access_password
+    )
+    if rate_limit_error:
+        return rate_limit_error, {}, {}
     
     # FORCE JOB RECORDING - Always record job start with error handling
     job_id = None
     try:
-        job_id = job_manager.add_processing_job("text", text[:50], {"enable_fhir": enable_fhir})
+        job_id = job_manager.add_processing_job("text", "Text submission", {"enable_fhir": enable_fhir})
         active_jobs["text_task"] = job_id
         print(f"✅ DEBUG: Job {job_id[:8]} recorded successfully")
     except Exception as job_error:
@@ -814,7 +654,8 @@ def process_text_only(text, enable_fhir=True):
         
         # Check for cancellation early
         if cancellation_flags["text_task"]:
-            job_manager.update_job_completion(job_id, False, {"error": "Cancelled by user"})
+            job_manager.update_job_completion(job_id, False, {"cancelled": True})
+            active_jobs["text_task"] = None
             return "⏹️ Processing cancelled", {}, {}
         
         # Run async processing with proper cancellation handling
@@ -824,8 +665,8 @@ def process_text_only(text, enable_fhir=True):
             try:
                 return await task
             finally:
-                if "text_task" in running_tasks:
-                    del running_tasks["text_task"]
+                if running_tasks.get("text_task") is task:
+                    running_tasks["text_task"] = None
         
         result, method_name = asyncio.run(run_with_cancellation())
         
@@ -874,6 +715,7 @@ def process_text_only(text, enable_fhir=True):
             
             monitor.log_event("text_processing_failed", {"error": error_msg, "providers_tried": providers_tried})
             
+            active_jobs["text_task"] = None
             return status, entities, {}
         else:
             # Processing succeeded
@@ -886,7 +728,7 @@ def process_text_only(text, enable_fhir=True):
                 if job_id:
                     job_manager.update_job_completion(job_id, True, {
                         "processing_time": f"{processing_time:.2f}s",
-                        "entities_found": len(entities) if isinstance(entities, dict) else 0,
+                        "entities_found": result["extraction_results"]["entities_found"],
                         "method": method_name
                     })
                     print(f"✅ DEBUG: Success job {job_id[:8]} recorded successfully")
@@ -898,12 +740,14 @@ def process_text_only(text, enable_fhir=True):
             # Clear active job tracking
             active_jobs["text_task"] = None
             
-            monitor.log_event("text_processing_success", {"entities_found": len(entities), "method": method_name})
+            monitor.log_event("text_processing_success", {
+                "entities_found": result["extraction_results"]["entities_found"], "method": method_name
+            })
             
-            return status, entities, fhir_resources
+            return status, {**entities, "draft_validation": result.get("fhir_validation")}, fhir_resources
         
     except asyncio.CancelledError:
-        job_manager.update_job_completion(job_id, False, {"error": "Processing cancelled"})
+        job_manager.update_job_completion(job_id, False, {"cancelled": True})
         active_jobs["text_task"] = None
         monitor.log_event("text_processing_cancelled", {})
         return "⏹️ Processing cancelled", {}, {}
@@ -915,96 +759,37 @@ def process_text_only(text, enable_fhir=True):
         return f"❌ Processing failed: {str(e)}", {}, {}
 
 async def _process_file_async(file, enable_mistral_ocr, enable_fhir):
-    """Async file processing that can be cancelled"""
-    global cancellation_flags, running_tasks
-    
-    # First, extract text from the file using OCR
     from src.file_processor import local_processor
-    
-    with open(file.name, 'rb') as f:
-        document_bytes = f.read()
-    
-    # Track actual OCR method used
-    actual_ocr_method = None
-    
-    # Use local processor for OCR extraction
-    if enable_mistral_ocr:
-        # Try Mistral OCR first if enabled
-        try:
-            extracted_text = await local_processor._extract_with_mistral(document_bytes)
-            actual_ocr_method = "mistral_api"
-        except Exception as e:
-            print(f"⚠️ Mistral OCR failed, falling back to local OCR: {e}")
-            # Fallback to local OCR
-            ocr_result = await local_processor.process_document(document_bytes, "user", file.name)
-            extracted_text = ocr_result.get('extracted_text', '')
-            actual_ocr_method = "local_processor"
-    else:
-        # Use local OCR
-        ocr_result = await local_processor.process_document(document_bytes, "user", file.name)
-        extracted_text = ocr_result.get('extracted_text', '')
-        actual_ocr_method = "local_processor"
-    
-    # Check for cancellation after OCR
+    path = Path(file if isinstance(file, (str, Path)) else file.name)
+    data = await asyncio.to_thread(path.read_bytes)
+    text, method = await local_processor.read_text(data, path.name, enable_mistral_ocr)
     if cancellation_flags["file_task"]:
-        raise asyncio.CancelledError("File processing cancelled")
-    
-    # Process the extracted text using CodeLlama with HuggingFace fallback
-    # Check for cancellation before processing
-    if cancellation_flags["file_task"]:
-        raise asyncio.CancelledError("File processing cancelled")
-    
-    # Try CodeLlama processor first
-    try:
-        processor = get_codellama()
-        method_name = "CodeLlama (Ollama)"
-        
-        result = await processor.process_document(
-            medical_text=extracted_text,
-            document_type="clinical_note",
-            extract_entities=True,
-            generate_fhir=enable_fhir,
-            source_metadata={"extraction_method": actual_ocr_method}
-        )
-    except Exception as e:
-        print(f"⚠️ CodeLlama processing failed: {e}, falling back to HuggingFace")
-        
-        # Fallback to Enhanced CodeLlama (HuggingFace)
-        try:
-            processor = get_enhanced_codellama()
-            method_name = "HuggingFace (Fallback)"
-            
-            result = await processor.process_document(
-                medical_text=extracted_text,
-                document_type="clinical_note",
-                extract_entities=True,
-                generate_fhir=enable_fhir,
-                source_metadata={"extraction_method": actual_ocr_method}
-            )
-        except Exception as fallback_error:
-            print(f"❌ HuggingFace fallback also failed: {fallback_error}")
-            # Return a basic result structure instead of raising exception
-            result = {
-                "extracted_data": {"error": "Processing failed", "patient": "Unknown Patient", "conditions": [], "medications": []},
-                "metadata": {"model_used": "error_fallback", "processing_time": 0}
-            }
-            method_name = "Error (Both Failed)"
-    
-    # Check for cancellation after processing
-    if cancellation_flags["file_task"]:
-        raise asyncio.CancelledError("File processing cancelled")
-    
-    return result, method_name, extracted_text, actual_ocr_method
+        raise asyncio.CancelledError()
+    result = await process_text(text, generate_fhir=enable_fhir, source={"extraction_method": method})
+    return result, result["metadata"]["model_used"], text, method
 
-def process_file_only(file, enable_mistral_ocr=True, enable_fhir=True):
+
+def process_file_only(
+    file,
+    enable_mistral_ocr=False,
+    enable_fhir=True,
+    user_id=None,
+    access_password=None,
+):
     """Process uploaded file with CodeLlama processor and optional Mistral OCR"""
     global cancellation_flags
     
     if not file:
         return "❌ Please upload a file", {}, {}
+
+    rate_limit_error = enforce_rate_limit(
+        user_id, action="process", access_password=access_password
+    )
+    if rate_limit_error:
+        return rate_limit_error, {}, {}
     
     # Record job start
-    job_id = job_manager.add_processing_job("file", file.name, {
+    job_id = job_manager.add_processing_job("file", "File submission", {
         "enable_mistral_ocr": enable_mistral_ocr,
         "enable_fhir": enable_fhir
     })
@@ -1013,11 +798,12 @@ def process_file_only(file, enable_mistral_ocr=True, enable_fhir=True):
     try:
         # Reset cancellation flag at start
         cancellation_flags["file_task"] = False
-        monitor.log_event("file_processing_start", {"filename": file.name})
+        monitor.log_event("file_processing_start", {})
         
         # Check for cancellation early
         if cancellation_flags["file_task"]:
-            job_manager.update_job_completion(job_id, False, {"error": "Cancelled by user"})
+            job_manager.update_job_completion(job_id, False, {"cancelled": True})
+            active_jobs["file_task"] = None
             return "⏹️ File processing cancelled", {}, {}
         
         import time
@@ -1032,20 +818,24 @@ def process_file_only(file, enable_mistral_ocr=True, enable_fhir=True):
                 try:
                     return await task
                 finally:
-                    if "file_task" in running_tasks:
-                        del running_tasks["file_task"]
+                    if running_tasks.get("file_task") is task:
+                        running_tasks["file_task"] = None
             
             result, method_name, extracted_text, actual_ocr_method = asyncio.run(run_with_cancellation())
         except asyncio.CancelledError:
-            job_manager.update_job_completion(job_id, False, {"error": "Processing cancelled"})
+            job_manager.update_job_completion(job_id, False, {"cancelled": True})
             active_jobs["file_task"] = None
             return "⏹️ File processing cancelled", {}, {}
         
         processing_time = time.time() - start_time
         
-        # Enhanced status message with actual OCR information
-        ocr_method_display = "Mistral OCR (Advanced)" if actual_ocr_method == "mistral_api" else "Local OCR (Standard)"
-        status = f"✅ **File Processing Complete!**\n\n📁 **File:** {file.name}\n🔍 **OCR Method:** {ocr_method_display}\n🤖 **AI Processor:** {method_name}\n⏱️ **Processing Time:** {processing_time:.2f}s"
+        # Show the document name without the server's upload directory.
+        reader = "Mistral OCR" if actual_ocr_method == "mistral_api" else "Local text or OCR"
+        filename = Path(getattr(file, "name", file)).name
+        status = (
+            f"**File processing complete** · {filename}\n\n"
+            f"{reader} · Extraction method: **{method_name}** · {processing_time:.2f}s"
+        )
         
         # Handle extracted_data - it might be a dict or JSON string
         extracted_data_raw = result.get("extracted_data", {})
@@ -1062,16 +852,16 @@ def process_file_only(file, enable_mistral_ocr=True, enable_fhir=True):
         # Record successful job completion
         job_manager.update_job_completion(job_id, True, {
             "processing_time": f"{processing_time:.2f}s",
-            "entities_found": len(entities) if isinstance(entities, dict) else 0,
+            "entities_found": result["extraction_results"]["entities_found"],
             "method": method_name
         })
         
         # Clear active job tracking
         active_jobs["file_task"] = None
         
-        monitor.log_event("file_processing_success", {"filename": file.name, "method": method_name})
+        monitor.log_event("file_processing_success", {"method": method_name})
         
-        return status, entities, fhir_resources
+        return status, {**entities, "draft_validation": result.get("fhir_validation")}, fhir_resources
         
     except Exception as e:
         job_manager.update_job_completion(job_id, False, {"error": str(e)})
@@ -1079,15 +869,21 @@ def process_file_only(file, enable_mistral_ocr=True, enable_fhir=True):
         monitor.log_event("file_processing_error", {"error": str(e)})
         return f"❌ File processing failed: {str(e)}", {}, {}
 
-def process_dicom_only(dicom_file):
+def process_dicom_only(dicom_file, user_id=None, access_password=None):
     """Process DICOM files using the real DICOM processor"""
     global cancellation_flags
     
     if not dicom_file:
         return "❌ Please upload a DICOM file", {}, {}
+
+    rate_limit_error = enforce_rate_limit(
+        user_id, action="process", access_password=access_password
+    )
+    if rate_limit_error:
+        return rate_limit_error, {}, {}
     
     # Record job start
-    job_id = job_manager.add_processing_job("dicom", dicom_file.name)
+    job_id = job_manager.add_processing_job("dicom", "Imaging submission")
     active_jobs["dicom_task"] = job_id
     
     try:
@@ -1096,9 +892,10 @@ def process_dicom_only(dicom_file):
         
         # Check for cancellation early
         if cancellation_flags["dicom_task"]:
-            job_manager.update_job_completion(job_id, False, {"error": "Cancelled by user"})
+            job_manager.update_job_completion(job_id, False, {"cancelled": True})
+            active_jobs["dicom_task"] = None
             return "⏹️ DICOM processing cancelled", {}, {}
-        monitor.log_event("dicom_processing_start", {"filename": dicom_file.name})
+        monitor.log_event("dicom_processing_start", {})
         
         import time
         start_time = time.time()
@@ -1110,13 +907,13 @@ def process_dicom_only(dicom_file):
             try:
                 return await task
             finally:
-                if "dicom_task" in running_tasks:
-                    del running_tasks["dicom_task"]
+                if running_tasks.get("dicom_task") is task:
+                    running_tasks["dicom_task"] = None
         
         try:
             result = asyncio.run(run_dicom_with_cancellation())
         except asyncio.CancelledError:
-            job_manager.update_job_completion(job_id, False, {"error": "Processing cancelled"})
+            job_manager.update_job_completion(job_id, False, {"cancelled": True})
             active_jobs["dicom_task"] = None
             return "⏹️ DICOM processing cancelled", {}, {}
         
@@ -1166,7 +963,6 @@ def process_dicom_only(dicom_file):
             # Record successful job completion
             job_manager.update_job_completion(job_id, True, {
                 "processing_time": f"{processing_time:.2f}s",
-                "patient_name": patient_name,
                 "modality": modality
             })
             
@@ -1203,7 +999,7 @@ def process_dicom_only(dicom_file):
             # Clear active job tracking
             active_jobs["dicom_task"] = None
         
-        monitor.log_event("dicom_processing_success", {"filename": dicom_file.name})
+        monitor.log_event("dicom_processing_success" if fhir_imaging else "dicom_processing_failed", {})
         
         return status, analysis, fhir_imaging
         
@@ -1219,83 +1015,20 @@ def process_dicom_only(dicom_file):
         return f"❌ DICOM processing failed: {str(e)}", error_analysis, {}
 
 def cancel_current_task(task_type):
-    """Cancel current processing task"""
-    global cancellation_flags, running_tasks, task_queues, active_jobs
-
-    # DEBUG: log state before cancellation
-    monitor.log_event("cancel_state_before", {
-        "task_type": task_type,
-        "cancellation_flags": cancellation_flags.copy(),
-        "active_jobs": active_jobs.copy(),
-        "task_queues": {k: len(v) for k, v in task_queues.items()}
-    })
-
-    # Set cancellation flag
+    """Request cancellation on the worker loop. The worker records the job outcome."""
     cancellation_flags[task_type] = True
-
-    # Cancel the actual running task if it exists
-    if running_tasks[task_type] is not None:
-        try:
-            running_tasks[task_type].cancel()
-            running_tasks[task_type] = None
-        except Exception as e:
-            print(f"Error cancelling task {task_type}: {e}")
-
-    # Clear the task queue for this task type to prevent new tasks from starting
+    task = running_tasks.get(task_type)
+    if task is not None:
+        if isinstance(task, asyncio.Task):
+            if not task.done():
+                task.get_loop().call_soon_threadsafe(task.cancel)
+        else:
+            task.cancel()
+        running_tasks[task_type] = None
     if task_queues.get(task_type):
         task_queues[task_type].clear()
-
-    # Reset active job tracking for this task type
     active_jobs[task_type] = None
-
-    # Reset active tasks counter
-    if dashboard_state["active_tasks"] > 0:
-        dashboard_state["active_tasks"] -= 1
-
     monitor.log_event("task_cancelled", {"task_type": task_type})
-
-    # DEBUG: log state after cancellation
-    monitor.log_event("cancel_state_after", {
-        "task_type": task_type,
-        "cancellation_flags": cancellation_flags.copy(),
-        "active_jobs": active_jobs.copy(),
-        "task_queues": {k: len(v) for k, v in task_queues.items()}
-    })
-
-    return f"⏹️ Cancelled {task_type}"
-
-    # DEBUG: log state before cancellation
-    monitor.log_event("cancel_state_before", {
-        "task_type": task_type,
-        "cancellation_flags": cancellation_flags.copy(),
-        "active_jobs": active_jobs.copy(),
-        "task_queues": {k: len(v) for k, v in task_queues.items()}
-    })
-    
-    # Set cancellation flag
-    cancellation_flags[task_type] = True
-    
-    # Cancel the actual running task if it exists
-    if running_tasks[task_type] is not None:
-        try:
-            running_tasks[task_type].cancel()
-            running_tasks[task_type] = None
-        except Exception as e:
-            print(f"Error cancelling task {task_type}: {e}")
-    
-    # Reset active tasks counter
-    if dashboard_state["active_tasks"] > 0:
-        dashboard_state["active_tasks"] -= 1
-    
-    monitor.log_event("task_cancelled", {"task_type": task_type})
-
-    # DEBUG: log state after cancellation
-    monitor.log_event("cancel_state_after", {
-        "task_type": task_type,
-        "cancellation_flags": cancellation_flags.copy(),
-        "active_jobs": active_jobs.copy(),
-        "task_queues": {k: len(v) for k, v in task_queues.items()}
-    })
     return f"⏹️ Cancelled {task_type}"
 
 def get_dashboard_status():

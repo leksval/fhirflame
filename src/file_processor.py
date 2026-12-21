@@ -4,14 +4,13 @@ Core logic with optional Mistral API OCR and multimodal fallbacks
 """
 
 import asyncio
-import json
-import uuid
 import os
 import io
 import base64
-from datetime import datetime
-from typing import Dict, Any, Optional, List
+from typing import List
 from .monitoring import monitor
+from .policy import allow_cloud
+from pathlib import Path
 
 # PDF and Image Processing
 try:
@@ -30,105 +29,70 @@ class LocalProcessor:
         self.use_multimodal_fallback = os.getenv("USE_MULTIMODAL_FALLBACK", "false").lower() == "true"
         self.mistral_api_key = os.getenv("MISTRAL_API_KEY")
         
-    @monitor.track_operation("real_document_processing")
-    async def process_document(self, document_bytes: bytes, user_id: str, filename: str) -> Dict[str, Any]:
-        """Process document with fallback capabilities and quality assertions"""
-        
-        # Try external OCR if enabled and available
-        extracted_text = await self._extract_text_with_fallback(document_bytes, filename)
-        
-        # Log OCR quality metrics
-        monitor.log_event("ocr_text_extracted", {
-            "text_extracted": len(extracted_text) > 0,
-            "text_length": len(extracted_text),
-            "filename": filename
-        })
-        monitor.log_event("ocr_minimum_length", {
-            "substantial_text": len(extracted_text) > 50,
-            "text_length": len(extracted_text)
-        })
-        
-        # Extract medical entities from text
-        entities = self._extract_medical_entities(extracted_text)
-        
-        # Log medical entity extraction
-        monitor.log_event("medical_entities_found", {
-            "entities_found": len(entities) > 0,
-            "entity_count": len(entities)
-        })
-        
-        # Create FHIR bundle
-        fhir_bundle = self._create_simple_fhir_bundle(entities, user_id)
-        
-        # Log FHIR validation
-        monitor.log_event("fhir_bundle_valid", {
-            "bundle_valid": fhir_bundle.get("resourceType") == "Bundle",
-            "resource_type": fhir_bundle.get("resourceType")
-        })
-        monitor.log_event("fhir_has_entries", {
-            "has_entries": len(fhir_bundle.get("entry", [])) > 0,
-            "entry_count": len(fhir_bundle.get("entry", []))
-        })
-        
-        # Log processing with enhanced metrics
-        monitor.log_medical_processing(
-            entities_found=len(entities),
-            confidence=0.85,
-            processing_time=100.0,
-            processing_mode="file_processing",
-            model_used="enhanced_processor"
-        )
-        
-        return {
-            "status": "success",
-            "processing_mode": self._get_processing_mode(),
-            "filename": filename,
-            "processed_by": user_id,
-            "entities_found": len(entities),
-            "fhir_bundle": fhir_bundle,
-            "extracted_text": extracted_text[:500] + "..." if len(extracted_text) > 500 else extracted_text,
-            "text_length": len(extracted_text)
-        }
-    
-    async def _extract_text_with_fallback(self, document_bytes: bytes, filename: str) -> str:
-        """Extract text with optional fallbacks"""
-        
-        # Try Mistral API OCR first if enabled
-        if self.use_mistral_fallback and self.mistral_api_key:
-            try:
-                monitor.log_event("mistral_attempt_start", {
-                    "document_size": len(document_bytes),
-                    "api_key_present": bool(self.mistral_api_key),
-                    "use_mistral_fallback": self.use_mistral_fallback
-                })
-                result = await self._extract_with_mistral(document_bytes)
-                monitor.log_event("mistral_success_in_fallback", {
-                    "text_length": len(result),
-                    "text_preview": result[:100] + "..." if len(result) > 100 else result
-                })
-                return result
-            except Exception as e:
-                import traceback
-                monitor.log_event("mistral_fallback_failed", {
-                    "error": str(e),
-                    "error_type": type(e).__name__,
-                    "traceback": traceback.format_exc(),
-                    "document_size": len(document_bytes),
-                    "api_key_format": f"{self.mistral_api_key[:8]}...{self.mistral_api_key[-4:]}" if self.mistral_api_key else "none"
-                })
-                print(f"🚨 MISTRAL API FAILED: {type(e).__name__}: {str(e)}")
-                print(f"🚨 Full traceback: {traceback.format_exc()}")
-        
-        # Try multimodal processor if enabled
-        if self.use_multimodal_fallback:
-            try:
-                return await self._extract_with_multimodal(document_bytes)
-            except Exception as e:
-                monitor.log_event("multimodal_fallback_failed", {"error": str(e)})
-        
-        # CRITICAL: No dummy data in production - fail properly when OCR fails
-        raise Exception(f"Document text extraction failed for {filename}. All OCR methods exhausted. Cannot return dummy data for real medical processing.")
-    
+    async def process_document(self, document_bytes, user_id, filename):
+        from .codellama_processor import assemble_result
+        import time
+
+        started = time.monotonic()
+        text = await self._extract_text_with_fallback(document_bytes, filename)
+        result = assemble_result(text, "clinical_note", True, True, {"extraction_method": "local"},
+                                 "rules", None, None, started)
+        return {**result, "status": "success", "processing_mode": "local",
+                "filename": filename, "processed_by": user_id, "text_length": len(text),
+                "entities_found": result["extraction_results"]["entities_found"],
+                "extracted_text": text}
+
+    async def read_text(self, data, filename, use_mistral=False):
+        if use_mistral:
+            if not allow_cloud() or not self.mistral_api_key:
+                raise ValueError("Cloud OCR requires explicit cloud opt-in and a Mistral key.")
+            return await self._extract_with_mistral(data), "mistral_api"
+        return await self._extract_text_with_fallback(data, filename), "local"
+
+    async def _extract_text_with_fallback(self, document_bytes, filename):
+        from pdf2image.exceptions import PDFInfoNotInstalledError
+        from pytesseract import TesseractNotFoundError
+
+        try:
+            text = await asyncio.to_thread(self._read_local, document_bytes, filename)
+        except TesseractNotFoundError as exc:
+            raise ValueError("This scan needs Tesseract. Install it or use a PDF with selectable text.") from exc
+        except PDFInfoNotInstalledError as exc:
+            raise ValueError("This scanned PDF needs Poppler. Install it or use a PDF with selectable text.") from exc
+        if not text.strip():
+            raise ValueError("No readable text in this document.")
+        return text
+
+    @staticmethod
+    def _read_local(data, filename):
+        suffix = Path(filename).suffix.lower()
+        if suffix == ".txt":
+            return data.decode("utf-8-sig")
+        if suffix == ".docx":
+            from docx import Document
+            document = Document(io.BytesIO(data))
+            lines = [p.text for p in document.paragraphs]
+            for table in document.tables:
+                lines.extend(" ".join(c.text for c in row.cells) for row in table.rows)
+            return "\n".join(lines)
+        if suffix == ".doc":
+            raise ValueError("Convert legacy DOC files to DOCX or PDF.")
+        import pytesseract
+        if suffix == ".pdf" or data.startswith(b"%PDF"):
+            pages = []
+            for n, page in enumerate(PyPDF2.PdfReader(io.BytesIO(data)).pages, 1):
+                content = page.extract_text() or ""
+                if not content.strip():
+                    image = convert_from_bytes(data, dpi=250, first_page=n, last_page=n)[0]
+                    content = pytesseract.image_to_string(image)
+                if not content.strip():
+                    raise ValueError(f"No readable text on page {n}.")
+                pages.append(f"[PAGE {n}]\n{content}")
+            return "\n".join(pages)
+        from PIL import ImageSequence
+        with Image.open(io.BytesIO(data)) as image:
+            return "\n".join(pytesseract.image_to_string(frame) for frame in ImageSequence.Iterator(image))
+
     def _convert_pdf_to_images(self, pdf_bytes: bytes) -> List[bytes]:
         """Convert PDF to list of image bytes for Mistral vision processing"""
         if not PDF_PROCESSING_AVAILABLE:
@@ -184,11 +148,10 @@ class LocalProcessor:
             raise Exception(f"PDF to image conversion failed: {str(e)}")
 
     async def _extract_with_mistral(self, document_bytes: bytes) -> str:
+        if not allow_cloud():
+            raise ValueError("Cloud OCR disabled.")
         """Extract text using Mistral OCR API - using proper document understanding endpoint"""
         import httpx
-        import base64
-        import tempfile
-        import os
         
         # 🔍 DEBUGGING: Log entry to Mistral OCR function
         monitor.log_event("mistral_ocr_start", {
@@ -635,244 +598,5 @@ Extract exactly what text appears in this image:"""
         
         return '\n'.join(cleaned_lines)
     
-    async def _extract_with_multimodal(self, document_bytes: bytes) -> str:
-        """Extract text using multimodal processor (simplified)"""
-        import base64
-        import sys
-        import os
-        
-        # Add gaia system to path
-        gaia_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "gaia_agentic_system")
-        if gaia_path not in sys.path:
-            sys.path.append(gaia_path)
-        
-        try:
-            from mcp_servers.multi_modal_processor_server import MultiModalProcessorServer
-            
-            # Create processor instance
-            processor = MultiModalProcessorServer()
-            processor.initialize()
-            
-            # Convert to base64
-            b64_data = base64.b64encode(document_bytes).decode()
-            
-            # Analyze image for text extraction
-            result = await processor._analyze_image({
-                "image_data": b64_data,
-                "analysis_type": "text_extraction"
-            })
-            
-            return result.get("extracted_text", "")
-            
-        except Exception as e:
-            raise Exception(f"Multimodal processor failed: {str(e)}")
-    
-    # Mock text method removed - never return dummy data for real medical processing
-    
-    def _extract_medical_entities(self, text: str) -> dict:
-        """Extract medical entities from actual OCR text using regex patterns"""
-        import re
-        
-        entities = {
-            "patient_name": "Undefined",
-            "date_of_birth": "Undefined",
-            "conditions": [],
-            "medications": [],
-            "vitals": [],
-            "provider_name": "Undefined"
-        }
-        
-        # Pattern for names (capitalized words, typically 2-3 parts)
-        name_patterns = [
-            r'Patient:?\s*([A-Z][a-z]+ [A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)',
-            r'Name:?\s*([A-Z][a-z]+ [A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)',
-            r'([A-Z][a-z]+,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)',
-        ]
-        
-        for pattern in name_patterns:
-            match = re.search(pattern, text)
-            if match:
-                entities["patient_name"] = match.group(1).strip()
-                break
-        
-        # Pattern for dates of birth
-        dob_patterns = [
-            r'(?:DOB|Date of Birth|Born):?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})',
-            r'(?:DOB|Date of Birth|Born):?\s*(\d{1,2}/\d{1,2}/\d{2,4})',
-            r'(?:DOB|Date of Birth|Born):?\s*([A-Z][a-z]+ \d{1,2},? \d{4})'
-        ]
-        
-        for pattern in dob_patterns:
-            match = re.search(pattern, text, re.IGNORECASE)
-            if match:
-                entities["date_of_birth"] = match.group(1).strip()
-                break
-        
-        # Pattern for medical conditions
-        condition_keywords = [
-            r'(?:Diagnosis|Condition|History):?\s*([A-Z][a-z]+(?: [a-z]+)*)',
-            r'([A-Z][a-z]+(?:itis|osis|emia|pathy|trophy|plasia))',
-            r'(Hypertension|Diabetes|Asthma|COPD|Depression|Anxiety)'
-        ]
-        
-        for pattern in condition_keywords:
-            matches = re.findall(pattern, text, re.IGNORECASE)
-            for match in matches:
-                condition = match if isinstance(match, str) else match[0]
-                if condition and len(condition) > 2:
-                    entities["conditions"].append(condition.strip())
-        
-        # Pattern for medications
-        med_patterns = [
-            r'(?:Medication|Med|Rx):?\s*([A-Z][a-z]+(?:ol|ine|ide|ate|pril|statin))',
-            r'([A-Z][a-z]+(?:ol|ine|ide|ate|pril|statin))\s*\d+\s*mg',
-            r'(Lisinopril|Metformin|Aspirin|Ibuprofen|Acetaminophen)'
-        ]
-        
-        for pattern in med_patterns:
-            matches = re.findall(pattern, text, re.IGNORECASE)
-            for match in matches:
-                medication = match if isinstance(match, str) else match[0]
-                if medication and len(medication) > 2:
-                    entities["medications"].append(medication.strip())
-        
-        # Pattern for vital signs
-        vital_patterns = [
-            r'(?:BP|Blood Pressure):?\s*(\d{2,3}/\d{2,3})',
-            r'(?:Heart Rate|HR):?\s*(\d{2,3})\s*bpm',
-            r'(?:Temperature|Temp):?\s*(\d{2,3}(?:\.\d)?)\s*°?F?',
-            r'(?:Weight):?\s*(\d{2,3})\s*lbs?',
-            r'(?:Height):?\s*(\d+)\'?\s*(\d+)"?'
-        ]
-        
-        for pattern in vital_patterns:
-            matches = re.findall(pattern, text, re.IGNORECASE)
-            for match in matches:
-                vital = match if isinstance(match, str) else ' '.join(filter(None, match))
-                if vital:
-                    entities["vitals"].append(vital.strip())
-        
-        # Pattern for provider/doctor names
-        provider_patterns = [
-            r'(?:Dr\.|Doctor|Physician):?\s*([A-Z][a-z]+ [A-Z][a-z]+)',
-            r'Provider:?\s*([A-Z][a-z]+ [A-Z][a-z]+)',
-            r'Attending:?\s*([A-Z][a-z]+ [A-Z][a-z]+)'
-        ]
-        
-        for pattern in provider_patterns:
-            match = re.search(pattern, text)
-            if match:
-                entities["provider_name"] = match.group(1).strip()
-                break
-        
-        return entities
-    
-    def _create_simple_fhir_bundle(self, entities: dict, user_id: str) -> dict:
-        """Create FHIR bundle from extracted entities"""
-        bundle_id = f"local-{uuid.uuid4()}"
-        
-        # Parse patient name
-        patient_name = entities.get("patient_name", "Undefined")
-        if patient_name != "Undefined" and " " in patient_name:
-            name_parts = patient_name.split()
-            given_name = name_parts[0] if len(name_parts) > 0 else "Undefined"
-            family_name = " ".join(name_parts[1:]) if len(name_parts) > 1 else "Undefined"
-        else:
-            given_name = "Undefined"
-            family_name = "Undefined"
-        
-        # Create bundle entries
-        entries = []
-        
-        # Patient resource
-        patient_resource = {
-            "resource": {
-                "resourceType": "Patient",
-                "id": "local-patient",
-                "name": [{"given": [given_name], "family": family_name}]
-            }
-        }
-        
-        # Add birth date if available
-        if entities.get("date_of_birth") != "Undefined":
-            patient_resource["resource"]["birthDate"] = entities["date_of_birth"]
-        
-        entries.append(patient_resource)
-        
-        # Add conditions as Condition resources
-        for i, condition in enumerate(entities.get("conditions", [])):
-            if condition:
-                entries.append({
-                    "resource": {
-                        "resourceType": "Condition",
-                        "id": f"local-condition-{i}",
-                        "subject": {"reference": "Patient/local-patient"},
-                        "code": {
-                            "text": condition
-                        },
-                        "clinicalStatus": {
-                            "coding": [{
-                                "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
-                                "code": "active"
-                            }]
-                        }
-                    }
-                })
-        
-        # Add medications as MedicationStatement resources
-        for i, medication in enumerate(entities.get("medications", [])):
-            if medication:
-                entries.append({
-                    "resource": {
-                        "resourceType": "MedicationStatement",
-                        "id": f"local-medication-{i}",
-                        "subject": {"reference": "Patient/local-patient"},
-                        "medicationCodeableConcept": {
-                            "text": medication
-                        },
-                        "status": "active"
-                    }
-                })
-        
-        # Add vitals as Observation resources
-        for i, vital in enumerate(entities.get("vitals", [])):
-            if vital:
-                entries.append({
-                    "resource": {
-                        "resourceType": "Observation",
-                        "id": f"local-vital-{i}",
-                        "subject": {"reference": "Patient/local-patient"},
-                        "status": "final",
-                        "code": {
-                            "text": "Vital Sign"
-                        },
-                        "valueString": vital
-                    }
-                })
-        
-        return {
-            "resourceType": "Bundle",
-            "id": bundle_id,
-            "type": "document",
-            "timestamp": datetime.now().isoformat(),
-            "entry": entries,
-            "_metadata": {
-                "processing_mode": self._get_processing_mode(),
-                "entities_found": len(entities.get("conditions", [])) + len(entities.get("medications", [])) + len(entities.get("vitals", [])),
-                "processed_by": user_id,
-                "patient_name": entities.get("patient_name", "Undefined"),
-                "provider_name": entities.get("provider_name", "Undefined")
-            }
-        }
-    
-    def _get_processing_mode(self) -> str:
-        """Determine current processing mode"""
-        if self.use_mistral_fallback and self.mistral_api_key:
-            return "local_processing_with_mistral_ocr"
-        elif self.use_multimodal_fallback:
-            return "local_processing_with_multimodal_fallback"
-        else:
-            return "local_processing_only"
 
-# Global instance
 local_processor = LocalProcessor()

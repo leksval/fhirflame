@@ -1,0 +1,267 @@
+# FhirFlame Medical AI Platform - .gitignore
+
+# =============================================================================
+# Python
+# =============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# =============================================================================
+# Environment Variables & Secrets
+# =============================================================================
+.env
+.env.local
+.env.production
+.env.staging
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# API Keys and Tokens
+*.key
+*.pem
+secrets.json
+credentials.json
+api_keys.txt
+
+# =============================================================================
+# Medical Data & PHI (HIPAA Compliance)
+# =============================================================================
+# Never commit any real medical data
+medical_data/
+patient_data/
+phi_data/
+test_medical_files/
+real_patient_records/
+*.dcm
+*.hl7
+actual_fhir_bundles/
+production_medical_data/
+
+# =============================================================================
+# Logs & Monitoring
+# =============================================================================
+logs/
+*.log
+*.log.*
+log_*.txt
+monitoring_data/
+langfuse_local_data/
+analytics/
+
+# =============================================================================
+# Docker & Containerization
+# =============================================================================
+!.dockerignore
+docker-compose.override.yml
+.docker/
+containers/
+volumes/
+
+# =============================================================================
+# Database & Storage
+# =============================================================================
+*.db
+*.sqlite
+*.sqlite3
+db.sqlite3
+database.db
+*.dump
+postgresql_data/
+clickhouse_data/
+ollama_data/
+ollama_local_data/
+
+# =============================================================================
+# Test Results & Coverage
+# =============================================================================
+test_results/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+cover/
+htmlcov/
+.tox/
+.nox/
+.cache
+nosetests.xml
+coverage/
+test-results/
+junit.xml
+
+# =============================================================================
+# IDE & Editor Files
+# =============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# =============================================================================
+# OS Generated Files
+# =============================================================================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# =============================================================================
+# Jupyter Notebooks
+# =============================================================================
+.ipynb_checkpoints
+*/.ipynb_checkpoints/*
+profile_default/
+ipython_config.py
+
+# =============================================================================
+# AI Model Files & Caches
+# =============================================================================
+models/
+*.model
+*.pkl
+*.joblib
+model_cache/
+ollama_models/
+huggingface_cache/
+.transformers_cache/
+torch_cache/
+
+# =============================================================================
+# Temporary Files
+# =============================================================================
+tmp/
+temp/
+.tmp/
+*.tmp
+*.temp
+*~
+.#*
+#*#
+
+# =============================================================================
+# Build & Distribution
+# =============================================================================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+package-lock.json
+yarn.lock
+
+# =============================================================================
+# Gradio Specific
+# =============================================================================
+gradio_cached_examples/
+flagged/
+gradio_queue.db
+
+# =============================================================================
+# Modal Labs
+# =============================================================================
+.modal/
+modal_cache/
+modal_logs/
+
+# =============================================================================
+# Deployment & CI/CD
+# =============================================================================
+.github/workflows/secrets/
+deployment_keys/
+kubernetes/
+helm/
+terraform/
+.terraform/
+*.tfstate
+*.tfvars
+
+# =============================================================================
+# Backup Files
+# =============================================================================
+*.bak
+*.backup
+*.old
+*_backup
+backup_*/
+
+# =============================================================================
+# Large Files (use Git LFS instead)
+# =============================================================================
+*.zip
+*.tar.gz
+*.rar
+*.7z
+*.pdf
+*.mp4
+!static/fhirflame-demo.mp4
+*.avi
+*.mov
+*.wmv
+*.flv
+*.webm
+
+# =============================================================================
+# Development Tools
+# =============================================================================
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.black_cache/
+pylint.log
+
+# =============================================================================
+# Documentation Build
+# =============================================================================
+docs/_build/
+docs/build/
+site/
+
+# =============================================================================
+# Healthcare Compliance & Audit
+# =============================================================================
+audit_logs/
+compliance_reports/
+hipaa_logs/
+security_scans/
+vulnerability_reports/
+
+# =============================================================================
+# Performance & Profiling
+# =============================================================================
+*.prof
+performance_logs/
+profiling_data/
+memory_dumps/

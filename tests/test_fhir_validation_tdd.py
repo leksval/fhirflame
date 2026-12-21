@@ -1,186 +1,113 @@
-"""
-TDD Tests for FHIR Validation
-Focus on healthcare-grade FHIR R4 compliance
-"""
+"""R4 structural acceptance and rejection, using the independent parser."""
+
+from unittest.mock import patch
 
 import pytest
-import json
-from unittest.mock import Mock, patch
-from typing import Dict, Any
 
-# Will fail initially - TDD RED phase
-try:
-    from src.fhir_validator import FhirValidator
-except ImportError:
-    FhirValidator = None
+from src.fhir_validator import FhirValidator
+from src.review import build_bundle, extract
 
 
-class TestFhirValidatorTDD:
-    """TDD tests for FHIR validation - healthcare grade"""
-    
-    def setup_method(self):
-        """Setup test FHIR bundles"""
-        self.valid_fhir_bundle = {
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"resourceType": "InvalidType", "id": "test"},
+        {"resourceType": "Observation", "id": "obs"},
+        {"resourceType": "Observation", "status": "final"},
+        {"resourceType": "Observation", "status": "not-a-status", "code": {"text": "Test"}},
+        {
             "resourceType": "Bundle",
-            "id": "test-bundle",
             "type": "document",
-            "timestamp": "2025-06-03T00:00:00Z",
+            "entry": [{"resource": {"resourceType": "Patient"}}],
+        },
+        {"resourceType": "Bundle", "type": "collection", "_fhirflame_metadata": {"verified": True}},
+        {
+            "resourceType": "Bundle",
+            "type": "collection",
             "entry": [
-                {
-                    "resource": {
-                        "resourceType": "Patient",
-                        "id": "test-patient",
-                        "identifier": [{"value": "123456789"}],
-                        "name": [{"given": ["John"], "family": "Doe"}],
-                        "birthDate": "1980-01-01"
-                    }
-                },
-                {
-                    "resource": {
-                        "resourceType": "Observation",
-                        "id": "test-observation",
-                        "status": "final",
-                        "code": {
-                            "coding": [{
-                                "system": "http://loinc.org",
-                                "code": "85354-9",
-                                "display": "Blood pressure"
-                            }]
-                        },
-                        "subject": {"reference": "Patient/test-patient"},
-                        "valueString": "140/90 mmHg"
-                    }
-                }
-            ]
+                {"fullUrl": "urn:uuid:missing", "resource": {"resourceType": "Observation", "id": "obs"}}
+            ],
+        },
+    ],
+)
+def test_bad_structure_has_actionable_issues(data):
+    result = FhirValidator().validate_bundle(data)
+    assert not result["is_valid"]
+    assert result["errors"]
+    issue = result["operation_outcome"]["issue"][0]
+    assert issue["severity"] == "error" and issue["expression"]
+
+
+def test_minimal_observation_and_scope():
+    result = FhirValidator().validate_bundle(
+        {
+            "resourceType": "Observation",
+            "status": "final",
+            "code": {"text": "Synthetic measurement"},
+            "valueInteger": 7,
         }
-        
-        self.invalid_fhir_bundle = {
-            "resourceType": "InvalidType",
-            "entry": []
-        }
+    )
+    assert result["is_valid"] and result["engine"] == "google-fhir-r4"
+    assert result["errors"] == []
+    assert not result["terminology_checked"] and not result["profiles_checked"]
+    assert {"hipaa_compliant", "compliance_score"}.isdisjoint(result)
 
-    @pytest.mark.unit
-    def test_fhir_validator_initialization(self):
-        """Test: FHIR validator initializes correctly"""
-        # Given: FHIR validator configuration
-        # When: Creating validator
-        validator = FhirValidator()
-        
-        # Then: Should initialize with healthcare-grade settings
-        assert validator is not None
-        assert validator.validation_level == 'healthcare_grade'
-        assert validator.fhir_version == 'R4'
 
-    @pytest.mark.unit
-    def test_validate_valid_fhir_bundle(self):
-        """Test: Valid FHIR bundle passes validation"""
-        # Given: Valid FHIR bundle
-        validator = FhirValidator()
-        bundle = self.valid_fhir_bundle
-        
-        # When: Validating bundle
-        result = validator.validate_bundle(bundle)
-        
-        # Then: Should pass validation
-        assert result['is_valid'] is True
-        assert result['compliance_score'] > 0.9
-        assert len(result['errors']) == 0
-        assert result['fhir_r4_compliant'] is True
+def test_version_and_reference_resolution():
+    validator = FhirValidator()
+    bundle = build_bundle(extract("Patient: Alex Example\nHypertension"))
+    bundle["timestamp"] = "2024-01-01T00:00:00Z"
+    assert validator.detect_fhir_version(bundle) == "R4"
+    assert validator.validate_bundle(bundle)["is_valid"]
+    assert not FhirValidator(fhir_version="R5").validate_bundle(bundle)["is_valid"]
+    bundle["entry"][1]["resource"]["subject"]["reference"] = "urn:uuid:missing"
+    assert not validator.validate_bundle(bundle)["is_valid"]
 
-    @pytest.mark.unit
-    def test_validate_invalid_fhir_bundle(self):
-        """Test: Invalid FHIR bundle fails validation"""
-        # Given: Invalid FHIR bundle
-        validator = FhirValidator()
-        bundle = self.invalid_fhir_bundle
-        
-        # When: Validating bundle
-        result = validator.validate_bundle(bundle)
-        
-        # Then: Should fail validation
-        assert result['is_valid'] is False
-        assert result['compliance_score'] < 0.5
-        assert len(result['errors']) > 0
-        assert result['fhir_r4_compliant'] is False
 
-    @pytest.mark.unit
-    def test_validate_fhir_structure(self):
-        """Test: FHIR structure validation"""
-        # Given: FHIR bundle with structure issues
-        validator = FhirValidator()
-        
-        # When: Validating structure
-        result = validator.validate_structure(self.valid_fhir_bundle)
-        
-        # Then: Should validate structure correctly
-        assert result['structure_valid'] is True
-        assert 'Bundle' in result['detected_resources']
-        assert 'Patient' in result['detected_resources']
-        assert 'Observation' in result['detected_resources']
+def test_missing_parser_fails_closed():
+    with patch.dict("sys.modules", {"google.fhir.r4": None}):
+        result = FhirValidator().validate_bundle({"resourceType": "Patient"})
+    assert not result["is_valid"] and result["engine"] is None
 
-    @pytest.mark.unit
-    def test_validate_medical_terminology(self):
-        """Test: Medical terminology validation (LOINC, SNOMED CT)"""
-        # Given: FHIR bundle with medical codes
-        validator = FhirValidator()
-        bundle = self.valid_fhir_bundle
-        
-        # When: Validating terminology
-        result = validator.validate_terminology(bundle)
-        
-        # Then: Should validate medical codes
-        assert result['terminology_valid'] is True
-        assert result['loinc_codes_valid'] is True
-        assert 'validated_codes' in result
-        assert len(result['validated_codes']) > 0
 
-    @pytest.mark.unit
-    def test_validate_hipaa_compliance(self):
-        """Test: HIPAA compliance validation"""
-        # Given: FHIR bundle
-        validator = FhirValidator()
-        bundle = self.valid_fhir_bundle
-        
-        # When: Checking HIPAA compliance
-        result = validator.validate_hipaa_compliance(bundle)
-        
-        # Then: Should check HIPAA requirements
-        assert result['hipaa_compliant'] is True
-        assert result['phi_protection'] is True
-        assert result['security_tags_present'] is False  # Test data has no security tags
+@pytest.mark.parametrize(
+    "severity, valid", [("fatal", False), ("error", False), ("warning", True), ("information", True)]
+)
+def test_configured_profile_checks_operation_outcome(monkeypatch, severity, valid):
+    import httpx
 
-    @pytest.mark.unit
-    def test_calculate_compliance_score(self):
-        """Test: Compliance score calculation"""
-        # Given: Validation results
-        validator = FhirValidator()
-        validation_data = {
-            'structure_valid': True,
-            'terminology_valid': True,
-            'hipaa_compliant': True,
-            'fhir_r4_compliant': True
-        }
-        
-        # When: Calculating compliance score
-        score = validator.calculate_compliance_score(validation_data)
-        
-        # Then: Should return high compliance score
-        assert score >= 0.95
-        assert isinstance(score, float)
-        assert 0.0 <= score <= 1.0
+    monkeypatch.setenv("FHIRFLAME_VALIDATOR_URL", "http://localhost:9090/fhir")
+    monkeypatch.setenv("FHIRFLAME_BUNDLE_PROFILE", "https://example.org/profile|1.0")
+    bundle = build_bundle(extract("Patient: Alex Example"))
+    outcome = {
+        "resourceType": "OperationOutcome",
+        "issue": [{"severity": severity, "code": "informational"}],
+    }
+    with patch(
+        "src.fhir_validator.httpx.post",
+        return_value=httpx.Response(
+            200, json=outcome, request=httpx.Request("POST", "http://localhost")
+        ),
+    ) as post:
+        result = FhirValidator().validate_bundle(bundle)
+        assert post.call_args.args[0].endswith("/Bundle/$validate")
+        assert post.call_args.kwargs["params"]["profile"].endswith("|1.0")
+        assert result["profiles_checked"] and result["is_valid"] == valid
 
-    @pytest.mark.unit
-    def test_validate_with_healthcare_grade_level(self):
-        """Test: Healthcare-grade validation level"""
-        # Given: Validator with healthcare-grade settings
-        validator = FhirValidator(validation_level='healthcare_grade')
-        bundle = self.valid_fhir_bundle
-        
-        # When: Validating with strict healthcare standards
-        result = validator.validate_bundle(bundle, validation_level='healthcare_grade')
-        
-        # Then: Should apply strict healthcare validation
-        assert result['validation_level'] == 'healthcare_grade'
-        assert result['strict_mode'] is True
-        assert result['medical_coding_validated'] is True
-        assert result['interoperability_score'] > 0.9
+
+def test_unavailable_profile_blocks_export(monkeypatch):
+    import httpx
+    from src.review import review_lab
+
+    monkeypatch.setenv("FHIRFLAME_VALIDATOR_URL", "http://localhost:9090/fhir")
+    monkeypatch.setenv("FHIRFLAME_BUNDLE_PROFILE", "https://example.org/profile|1.0")
+    text = "Sodium: 140 mmol/L"
+    with patch("src.fhir_validator.httpx.post", side_effect=httpx.ConnectError("unavailable")):
+        result = review_lab(
+            text,
+            [{"source": text, "line": 1, "action": "approve", "value": "140", "unit": "mmol/L"}],
+            "Alex Example",
+        )
+    assert result["fhir_bundle"] is None
+    assert not result["validation"]["profiles_checked"] and not result["success"]

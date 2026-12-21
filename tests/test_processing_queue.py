@@ -1,143 +1,79 @@
-#!/usr/bin/env python3
-"""
-Test the Processing Queue Implementation
-Quick test to verify the processing queue interface works
-"""
+"""Integration checks for the current job store, queue and System tab."""
 
-import sys
-import os
-sys.path.append(os.path.join(os.path.dirname(__file__), 'src'))
+import inspect
+import asyncio
+from unittest.mock import AsyncMock
 
-def test_processing_queue():
-    """Test the processing queue functionality"""
-    print("🧪 Testing Processing Queue Implementation...")
-    
-    try:
-        # Import the processing queue components
-        from frontend_ui import ProcessingQueue, ProcessingJob, processing_queue
-        print("✅ Successfully imported processing queue components")
-        
-        # Test queue initialization
-        assert len(processing_queue.jobs) > 0, "Queue should have demo data"
-        print(f"✅ Queue initialized with {len(processing_queue.jobs)} demo jobs")
-        
-        # Test adding a new job
-        test_job = processing_queue.add_job("test_document.pdf", "Text Processing")
-        assert test_job.document_name == "test_document.pdf"
-        print("✅ Successfully added new job to queue")
-        
-        # Test updating job completion
-        processing_queue.update_job(test_job, True, "Test AI Model", 5)
-        assert test_job.success == True
-        assert test_job.entities_found == 5
-        print("✅ Successfully updated job completion status")
-        
-        # Test getting queue as DataFrame
-        df = processing_queue.get_queue_dataframe()
-        assert len(df) > 0, "DataFrame should have data"
-        print(f"✅ Successfully generated DataFrame with {len(df)} rows")
-        
-        # Test getting session statistics
-        stats = processing_queue.get_session_statistics()
-        assert "total_processed" in stats
-        assert "avg_processing_time" in stats
-        print("✅ Successfully generated session statistics")
-        
-        print("\n🎉 All processing queue tests passed!")
-        return True
-        
-    except Exception as e:
-        print(f"❌ Processing queue test failed: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
+import pytest
 
-def test_gradio_interface():
-    """Test that the Gradio interface can be created"""
-    print("\n🎨 Testing Gradio Interface Creation...")
-    
-    try:
-        import gradio as gr
-        from frontend_ui import create_processing_queue_tab
-        
-        # Test creating the processing queue tab
-        with gr.Blocks() as test_interface:
-            queue_components = create_processing_queue_tab()
-        
-        assert "queue_df" in queue_components
-        assert "stats_json" in queue_components
-        print("✅ Successfully created processing queue Gradio interface")
-        
-        return True
-        
-    except Exception as e:
-        print(f"❌ Gradio interface test failed: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
 
-def test_integration_functions():
-    """Test the workflow integration functions"""
-    print("\n🔗 Testing Workflow Integration...")
-    
-    try:
-        from frontend_ui import integrate_with_workflow, complete_workflow_job
-        
-        # Test integration
-        job = integrate_with_workflow("integration_test.txt", "Integration Test")
-        assert job.document_name == "integration_test.txt"
-        print("✅ Successfully integrated with workflow")
-        
-        # Test completion
-        complete_workflow_job(job, True, "Integration AI", 10)
-        assert job.success == True
-        print("✅ Successfully completed workflow job")
-        
-        return True
-        
-    except Exception as e:
-        print(f"❌ Integration test failed: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
+@pytest.fixture
+def jobs(monkeypatch, tmp_path):
+    monkeypatch.setenv("DB_BACKEND", "sqlite")
+    monkeypatch.setenv("SQLITE_DB_PATH", str(tmp_path / "jobs.db"))
+    import app
+    from database import DatabaseManager
 
-def main():
-    """Run all tests"""
-    print("🔥 FhirFlame Processing Queue Test Suite")
-    print("=" * 50)
-    
-    tests = [
-        ("Processing Queue Core", test_processing_queue),
-        ("Gradio Interface", test_gradio_interface),
-        ("Workflow Integration", test_integration_functions)
-    ]
-    
-    passed = 0
-    total = len(tests)
-    
-    for test_name, test_func in tests:
-        print(f"\n🧪 Running {test_name}...")
-        try:
-            if test_func():
-                passed += 1
-                print(f"✅ {test_name} passed")
-            else:
-                print(f"❌ {test_name} failed")
-        except Exception as e:
-            print(f"❌ {test_name} failed with exception: {e}")
-    
-    print(f"\n📊 Test Results: {passed}/{total} tests passed")
-    
-    if passed == total:
-        print("🎉 All tests passed! Processing Queue is ready!")
-        print("\n🚀 To see the processing queue in action:")
-        print("   1. Run: python app.py")
-        print("   2. Navigate to the '🔄 Processing Queue' tab")
-        print("   3. Click 'Add Demo Job' to see real-time updates")
-        return 0
-    else:
-        print("❌ Some tests failed. Check the output above for details.")
-        return 1
+    monkeypatch.setattr(app, "db_manager", DatabaseManager())
+    return app.UnifiedJobManager()
 
-if __name__ == "__main__":
-    exit(main())
+
+def test_processing_queue(jobs):
+    job_id = jobs.add_processing_job("file", "synthetic.pdf")
+    assert dict(jobs.get_dashboard_metrics())["Active"] == 1
+    assert jobs.get_jobs_history()[0][:3] == ["synthetic.pdf", "File", "Processing"]
+    jobs.update_job_completion(job_id, True, {"processing_time": "0.5s", "entities_found": 5})
+    assert jobs.get_jobs_history()[0][:3] == ["synthetic.pdf", "File", "Success"]
+    metrics = dict(jobs.get_dashboard_metrics())
+    assert metrics["Active"] == 0 and metrics["Completed"] == 1
+    assert metrics["Job success rate"] == "100.0%"
+
+
+def test_persisted_history_distinguishes_failures_and_cancellations(jobs):
+    from app import UnifiedJobManager
+
+    for kind, success, cancelled in [("text", True, False), ("file", False, False), ("dicom", False, True)]:
+        job_id = jobs.add_processing_job(kind, "Synthetic " + kind)
+        jobs.update_job_completion(job_id, success, {"cancelled": cancelled})
+    restored = UnifiedJobManager()
+    metrics = dict(restored.get_dashboard_metrics())
+    assert metrics == {
+        "Saved jobs": 3, "Completed": 2, "Failed": 1, "Cancelled": 1,
+        "Active": 0, "Job success rate": "50.0%",
+    }
+    assert {row[1]: row[2] for row in restored.get_jobs_history()} == {
+        "Text": "Success", "File": "Failed", "DICOM": "Cancelled"
+    }
+    assert "1 cancelled" in restored.get_dashboard_status()
+
+
+def test_gradio_interface(jobs):
+    import app
+    from frontend_ui import create_medical_ui
+
+    ui = create_medical_ui(**{key: getattr(app, key) for key in inspect.signature(create_medical_ui).parameters})
+    tabs = {component["props"]["label"] for component in ui.config["components"] if component["type"] == "tabitem"}
+    assert {"System", "Lab review", "File drafts", "Text drafts", "Sample batch", "DICOM metadata"} <= tabs
+    actions = {fn.name: fn for fn in ui.fns.values()}
+    assert len(actions["poll_sample_batch"].outputs) == 5
+
+
+def test_submission_counts_measurements_and_records_cancellation(jobs, monkeypatch, tmp_path):
+    import app
+
+    monkeypatch.setattr(app, "job_manager", jobs)
+    monkeypatch.setattr(app, "enforce_rate_limit", lambda *a, **kw: None)
+    monkeypatch.setenv("USE_REAL_OLLAMA", "false")
+    text = "Patient: Alex Example\nGlucose: 97 mg/dL"
+    path = tmp_path / "synthetic.txt"
+    path.write_text(text, encoding="utf-8")
+    assert app.process_file_only(path)[2]["entry"]
+    assert app.process_text_only(text)[2]["entry"]
+    stored = app.db_manager.get_jobs_history()
+    assert len(stored) == 2 and all(row["entities_found"] == 1 for row in stored)
+    monkeypatch.setattr(app, "_process_text_async", AsyncMock(side_effect=asyncio.CancelledError))
+    assert "cancelled" in app.process_text_only(text)[0]
+    metrics = dict(jobs.get_dashboard_metrics())
+    assert metrics["Cancelled"] == 1 and metrics["Failed"] == metrics["Active"] == 0
+    app.cancel_current_task("text_task")
+    assert app.running_tasks["text_task"] is None

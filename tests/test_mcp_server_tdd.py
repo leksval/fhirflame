@@ -20,6 +20,12 @@ except ImportError:
     CodeLlamaProcessor = None
 
 
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setenv("USE_REAL_OLLAMA", "false")
+    monkeypatch.setenv("FHIRFLAME_ALLOW_CLOUD", "false")
+
+
 class TestFhirFlameMCPServerTDD:
     """TDD tests for FhirFlame MCP Server - RED phase"""
     
@@ -46,9 +52,11 @@ class TestFhirFlameMCPServerTDD:
         
         self.expected_fhir_bundle = {
             "resourceType": "Bundle",
-            "type": "document",
+            "type": "collection",
+            "identifier": {"value": "test"},
             "entry": [
                 {
+                    "fullUrl": "urn:uuid:30a2bfaf-c40a-49fd-b91d-5ab3501a869a",
                     "resource": {
                         "resourceType": "Patient",
                         "name": [{"given": ["John"], "family": "Doe"}],
@@ -69,7 +77,7 @@ class TestFhirFlameMCPServerTDD:
         # Then: Should initialize with correct tools
         assert server is not None
         assert hasattr(server, 'tools')
-        assert len(server.tools) == 2  # process_medical_document + validate_fhir_bundle
+        assert "review_lab_report" in server.tools
         assert 'process_medical_document' in server.tools
         assert 'validate_fhir_bundle' in server.tools
 
@@ -113,7 +121,7 @@ class TestFhirFlameMCPServerTDD:
         """Test: process_medical_document returns valid FHIR bundle"""
         # Given: Valid medical document input
         server = FhirFlameMCPServer()
-        document_content = "base64_encoded_medical_document"
+        document_content = "Patient: Alex Example\nCurrent diagnosis: hypertension"
         document_type = "discharge_summary"
         
         # When: Processing document via MCP tool
@@ -127,8 +135,8 @@ class TestFhirFlameMCPServerTDD:
         assert 'fhir_bundle' in result
         assert result['fhir_bundle']['resourceType'] == 'Bundle'
         assert len(result['fhir_bundle']['entry']) > 0
-        assert result['processing_metadata']['model_used'] == 'codellama:13b-instruct'
-        assert result['processing_metadata']['gpu_used'] == 'RTX_4090'
+        assert result['processing_metadata']['model_used'] == 'rules'
+        assert result['processing_metadata']['gpu_used'] is None
 
     @pytest.mark.mcp
     @pytest.mark.asyncio
@@ -147,7 +155,7 @@ class TestFhirFlameMCPServerTDD:
         # Then: Should extract medical entities
         assert result['success'] is True
         assert result['extraction_results']['entities_found'] > 0
-        assert result['extraction_results']['quality_score'] > 0.6
+        assert result['candidates']['medications']
         
         # Verify specific medical entities are found
         fhir_bundle = result['fhir_bundle']
@@ -174,9 +182,8 @@ class TestFhirFlameMCPServerTDD:
         # Then: Should return comprehensive validation
         assert result['success'] is True
         assert result['validation_results']['is_valid'] is True
-        assert result['validation_results']['compliance_score'] > 0.9
-        assert result['compliance_summary']['fhir_r4_compliant'] is True
-        assert result['compliance_summary']['hipaa_ready'] is True
+        assert not result['validation_results']['terminology_checked']
+        assert 'hipaa_ready' not in str(result)
 
     @pytest.mark.mcp
     @pytest.mark.asyncio
@@ -222,7 +229,7 @@ class TestFhirFlameMCPServerTDD:
         
         # Then: Complete workflow should produce valid healthcare data
         assert validate_result['validation_results']['is_valid'] is True
-        assert validate_result['compliance_summary']['hipaa_ready'] is True
+        assert validate_result['validation_results']['errors'] == []
 
 
 class TestCodeLlamaProcessorTDD:
@@ -243,8 +250,7 @@ class TestCodeLlamaProcessorTDD:
         # Then: Should initialize with correct configuration
         assert processor is not None
         assert processor.model_name == 'codellama:13b-instruct'
-        assert processor.gpu_available is True
-        assert processor.vram_allocated == '12GB'
+        assert not processor.use_real_ollama
 
     @pytest.mark.codellama
     @pytest.mark.gpu
@@ -260,9 +266,9 @@ class TestCodeLlamaProcessorTDD:
         
         # Then: Should return structured medical data
         assert result['success'] is True
-        assert result['model_used'] == 'codellama:13b-instruct'
-        assert result['gpu_used'] == 'RTX_4090'
-        assert result['vram_used'] == '12GB'
+        assert result['model_used'] == 'rules'
+        assert result['gpu_used'] is None
+        assert result['vram_used'] is None
         assert 'extracted_data' in result
         assert result['processing_time'] < 5.0  # Under 5 seconds
 
@@ -287,7 +293,7 @@ class TestCodeLlamaProcessorTDD:
             parsed_data = json.loads(extracted_data)
             assert 'patient' in parsed_data
             assert 'conditions' in parsed_data
-            assert 'confidence_score' in parsed_data
+            assert parsed_data['mentions'][0]['context'] == 'present'
         except json.JSONDecodeError:
             pytest.fail("CodeLlama did not return valid JSON")
 
@@ -301,11 +307,7 @@ class TestCodeLlamaProcessorTDD:
         # When: Checking memory configuration
         memory_info = processor.get_memory_info()
         
-        # Then: Should use memory efficiently
-        assert memory_info['total_vram'] == '24GB'
-        assert memory_info['allocated_vram'] == '12GB'
-        assert memory_info['available_vram'] == '12GB'
-        assert memory_info['memory_efficient'] is True
+        assert all(value is None for value in memory_info.values())
 
 
 class TestPerformanceBenchmarksTDD:
@@ -334,7 +336,7 @@ class TestPerformanceBenchmarksTDD:
         assert result['success'] is True
         assert processing_time < 10.0  # Reasonable target for mock processing
         print(f"🕒 Processing completed in {processing_time:.2f} seconds")
-        assert result['gpu_used'] == 'RTX_4090'
+        assert result['gpu_used'] is None
 
     @pytest.mark.benchmark
     @pytest.mark.gpu
@@ -362,7 +364,7 @@ class TestPerformanceBenchmarksTDD:
         assert len(results) == 3
         for result in results:
             assert result['success'] is True
-            assert result['gpu_used'] == 'RTX_4090'
+            assert result['gpu_used'] is None
 
 
 @pytest.mark.skip(reason="Will fail until implementation - TDD RED phase")

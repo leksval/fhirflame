@@ -17,7 +17,7 @@ from src.codellama_processor import CodeLlamaProcessor
 from src.monitoring import monitor
 from src.fhir_validator import FhirValidator
 
-async def test_real_medical_workflow():
+async def run_medical_workflow():
     """Demonstrate complete real medical AI workflow"""
     
     print("🔥 FhirFlame Real Workflow Demo")
@@ -126,7 +126,6 @@ Recommend annual eye exam and podiatry follow-up.
             print(f"✅ Processing completed in {processing_time:.2f}s")
             print(f"📊 Processing mode: {result['metadata']['model_used']}")
             print(f"🎯 Entities found: {result['extraction_results']['entities_found']}")
-            print(f"📈 Quality score: {result['extraction_results']['quality_score']:.2f}")
             
             # Extract and display medical entities
             if 'extracted_data' in result:
@@ -137,15 +136,13 @@ Recommend annual eye exam and podiatry follow-up.
                 print(f"   Patient: {extracted.get('patient', 'N/A')}")
                 print(f"   Conditions: {', '.join(extracted.get('conditions', []))}")
                 print(f"   Medications: {', '.join(extracted.get('medications', []))}")
-                print(f"   Confidence: {extracted.get('confidence_score', 0):.1%}")
             
             # Validate FHIR bundle if generated
             if 'fhir_bundle' in result:
                 print("\n📋 Validating FHIR bundle...")
                 fhir_validation = fhir_validator.validate_fhir_bundle(result['fhir_bundle'])
                 print(f"   FHIR R4 Valid: {fhir_validation['is_valid']}")
-                print(f"   Compliance Score: {fhir_validation['compliance_score']:.1%}")
-                print(f"   Validation Level: {fhir_validation['validation_level']}")
+                print(f"   Scope: {fhir_validation['scope']}")
             
             results.append({
                 'filename': doc['filename'],
@@ -180,6 +177,16 @@ Recommend annual eye exam and podiatry follow-up.
     
     return results
 
+
+async def test_real_medical_workflow(monkeypatch):
+    monkeypatch.setenv("USE_REAL_OLLAMA", "false")
+    results = await run_medical_workflow()
+    assert len(results) == 2
+    for row in results:
+        assert row["success"], row.get("error")
+        assert row["result"]["fhir_validation"]["is_valid"]
+        assert row["result"]["metadata"]["model_used"] == "rules"
+
 async def main():
     """Main workflow execution"""
     from src.monitoring import monitor
@@ -190,7 +197,7 @@ async def main():
     os.environ['USE_REAL_OLLAMA'] = 'true'
     
     try:
-        results = await test_real_medical_workflow()
+        results = await run_medical_workflow()
         
         # Log comprehensive workflow summary using centralized monitoring
         successful = sum(1 for r in results if r['success'])

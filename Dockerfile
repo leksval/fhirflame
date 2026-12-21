@@ -9,6 +9,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y \
     curl \
     build-essential \
+    tesseract-ocr \
     poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
@@ -22,15 +23,13 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy application code
 COPY src/ ./src/
 COPY static/ ./static/
-COPY app.py .
+COPY app.py database.py deployment_env.py rate_limiter.py mcp_stdio.py ./
 COPY frontend_ui.py .
-COPY database.py .
 COPY fhirflame_logo.svg .
 COPY fhirflame_logo_450x150.svg .
 COPY index.html .
 
-# Copy environment file if it exists
-COPY .env* ./
+ENV GRADIO_ANALYTICS_ENABLED=False
 
 # Create logs directory
 RUN mkdir -p logs test_results

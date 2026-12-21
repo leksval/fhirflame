@@ -4,7 +4,7 @@ emoji: 🔥
 colorFrom: red
 colorTo: gray
 sdk: gradio
-sdk_version: 5.33.1
+sdk_version: 5.50.0
 app_file: app.py
 pinned: false
 license: apache-2.0
@@ -27,16 +27,17 @@ tags:
 </p>
 
 <p align="center">
-  <strong>Medical AI platform for document processing, FHIR compliance, and agent-to-agent communication.</strong>
+  <strong>Medical AI platform for document processing, lab review and FHIR R4 exchange.</strong>
 </p>
 
 <p align="center">
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11-blue?logo=python&logoColor=white" alt="Python 3.11" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-green" alt="License" /></a>
-  <a href="https://www.hl7.org/fhir/"><img src="https://img.shields.io/badge/FHIR-R4%20%2F%20R5-crimson" alt="FHIR R4/R5" /></a>
+  <a href="https://www.hl7.org/fhir/"><img src="https://img.shields.io/badge/FHIR-R4-crimson" alt="FHIR R4" /></a>
   <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-compatible-black" alt="MCP" /></a>
   <a href="https://www.docker.com/"><img src="https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white" alt="Docker" /></a>
   <a href="https://huggingface.co/spaces/grasant/fhirflame"><img src="https://img.shields.io/badge/demo-Hugging_Face_Spaces-orange?logo=huggingface&logoColor=white" alt="Live Demo" /></a>
+  <a href="https://leksval.github.io/fhirflame/"><img src="https://img.shields.io/badge/docs-GitHub_Pages-blue?logo=github&logoColor=white" alt="Documentation" /></a>
 </p>
 
 ---
@@ -57,7 +58,7 @@ tags:
 - [Architecture](#architecture)
 - [Quick Start](#quick-start)
 - [MCP Tools](#mcp-tools)
-- [A2A API](#a2a-api)
+- [REST API](#rest-api)
 - [Configuration](#configuration)
 - [Project Structure](#project-structure)
 - [Testing](#testing)
@@ -69,339 +70,165 @@ tags:
 
 ## Overview
 
-FhirFlame is a dockerized medical AI platform that ingests clinical text, PDF/image
-documents, and DICOM imaging metadata, then extracts structured medical entities and
-produces validated FHIR R4/R5 bundles. It exposes its capabilities through a Gradio web
-UI, a FastAPI agent-to-agent (A2A) REST API, and a Model Context Protocol (MCP) server
-for integration with LLM-based agents such as Claude and GPT.
+FhirFlame is a **synthetic-data prototype**. The first tab turns typed laboratory reports into reviewed FHIR R4 collections. Use Python 3.11 for the pinned Google FHIR packages. Cloud models, GPUs and API keys are optional.
 
-AI workloads are routed across multiple providers -- Ollama (local, free), Modal (GPU
-cloud), HuggingFace Inference API, and Mistral (vision/OCR) -- with automatic fallback.
-Observability is handled by Langfuse, backed by PostgreSQL and ClickHouse, all
-orchestrated via Docker Compose.
-
----
+[Watch the one-minute walkthrough](https://leksval.github.io/fhirflame/#demo) or [inspect the saved lab review](https://leksval.github.io/fhirflame/#review).
 
 ## Key Features
 
-- **MCP Server** -- two healthcare-specific tools (`process_medical_document`,
-  `validate_fhir_bundle`) for seamless LLM agent integration.
-- **FHIR R4/R5 Validation** -- generates and validates HL7 FHIR-compliant bundles with
-  a zero-dummy-data policy.
-- **Multi-Provider AI Routing** -- Ollama, Modal L4 GPU, HuggingFace, and Mistral
-  Vision, with intelligent fallback and cost-aware selection.
-- **DICOM Processing** -- extracts metadata from medical imaging files via pydicom.
-- **Agent-to-Agent API** -- FastAPI-based REST endpoints for inter-service communication
-  and EHR system integration.
-- **Observability** -- Langfuse tracing and monitoring with PostgreSQL persistence and
-  ClickHouse analytics.
-- **Docker Compose Orchestration** -- single-command deployment of the full stack
-  (Gradio UI, Ollama, A2A API, Langfuse, PostgreSQL, ClickHouse).
-- **Comprehensive Test Suite** -- 29 test modules covering unit, integration, MCP, FHIR
-  validation, and GPU workflows.
-
----
+- Compare a candidate with its original line, correct the comparator, value or unit, then approve or hold the row. The UI shows the saved decisions and source evidence separately from the FHIR download.
+- Extract text from TXT, DOCX and digital PDFs. Image and scanned PDF input uses local Tesseract. Check the original file for transcription errors and missing lines. The highlight is in the extracted text.
+- Explore conditions, reported medications, blood pressure and labs as **drafts**. Rules flag common negations, uncertainty, family history and past mentions. This is a deliberately limited English vocabulary. Ambiguous phrasing can be misclassified.
+- Read DICOM metadata as Patient and ImagingStudy without inferring an interpretation.
+- Call the same review and structural checks through Gradio, MCP stdio or the REST API.
 
 ## Architecture
 
 ```mermaid
-graph TB
-    subgraph clients [Clients]
-        Browser[Gradio Web UI<br/>port 7860]
-        Agent[LLM Agent<br/>Claude / GPT]
-        ExtAPI[External Service]
-    end
-
-    subgraph core [FhirFlame Core]
-        App[app.py<br/>Job Manager]
-        MCPServer[MCP Server<br/>fhirflame_mcp_server.py]
-        A2A[A2A API<br/>FastAPI, port 8000]
-    end
-
-    subgraph processing [Processing Layer]
-        Orchestrator[Workflow Orchestrator]
-        EntityExtract[Entity Extraction]
-        FHIRValid[FHIR Validator<br/>R4 / R5]
-        DICOMProc[DICOM Processor]
-    end
-
-    subgraph providers [AI Providers]
-        Ollama[Ollama<br/>CodeLlama 13B]
-        Modal[Modal<br/>L4 GPU]
-        HF[HuggingFace<br/>Inference API]
-        Mistral[Mistral<br/>Vision / OCR]
-    end
-
-    subgraph observability [Observability]
-        Langfuse[Langfuse<br/>port 3000]
-        Postgres[(PostgreSQL)]
-        ClickHouse[(ClickHouse)]
-    end
-
-    Browser --> App
-    Agent --> MCPServer
-    ExtAPI --> A2A
-
-    App --> Orchestrator
-    MCPServer --> Orchestrator
-    A2A --> Orchestrator
-
-    Orchestrator --> EntityExtract
-    Orchestrator --> FHIRValid
-    Orchestrator --> DICOMProc
-
-    Orchestrator --> Ollama
-    Orchestrator --> Modal
-    Orchestrator --> HF
-    Orchestrator --> Mistral
-
-    App --> Langfuse
-    MCPServer --> Langfuse
-    Langfuse --> Postgres
-    Langfuse --> ClickHouse
+flowchart LR
+    File --> Reader[Embedded text or OCR]
+    Reader --> Extract
+    UI[Gradio] --> Extract
+    MCP[MCP stdio] --> Extract
+    REST[FastAPI] --> Extract
+    Extract[Source-linked candidates] --> Review[Approve, edit or hold]
+    Review --> Map[R4 collection]
+    Map --> Validate[Structural checks]
+    Validate --> Profile[Optional local profile check]
+    Profile --> Download[Reviewed JSON and CSV]
 ```
 
----
+The general text and file tabs can show drafts without review. Model suggestions are displayed separately and never used as reviewed facts. Only the lab review workflow produces the reviewed download. The review shows counts for recognized results, possible duplicates, missing or unsupported units and skipped rows. Detection is heuristic and can miss results. Check completeness before confirming.
 
 ## Quick Start
 
-### Prerequisites
+Start in the directory containing `app.py` and `requirements.txt`. Preserve any existing `.env`.
 
-- [Docker](https://docs.docker.com/get-docker/) and Docker Compose
-- Python 3.11+ (for local development without Docker)
-- 8 GB RAM minimum
-- NVIDIA GPU optional (enables local Ollama acceleration)
-
-### Option A -- Docker (recommended)
+### Docker
 
 ```bash
-git clone https://github.com/grasant/fhirflame.git
-cd fhirflame
-cp .env.example .env          # edit .env to add optional API keys
-docker compose -f docker-compose.local.yml up -d
+docker build -t fhirflame .
+docker run --rm -p 127.0.0.1:7860:7860 -e DB_BACKEND=sqlite fhirflame
 ```
 
-Once running:
+For the optional multi-service stack, copy `.env.example` to `.env` and run `docker compose -f docker-compose.local.yml up -d --build`. This stack includes a large Ollama model download. Keep it on a development machine. Both Dockerfiles install Poppler and Tesseract and exclude local configuration at build time.
 
-| Service | URL |
-| --- | --- |
-| Gradio UI | `http://localhost:7860` |
-| A2A API | `http://localhost:8000` |
-| Langfuse | `http://localhost:3000` |
-| Ollama | `http://localhost:11434` |
-
-### Option B -- Local Python
+### Local Python
 
 ```bash
-git clone https://github.com/grasant/fhirflame.git
-cd fhirflame
-python -m venv .venv && source .venv/bin/activate   # or .venv\Scripts\activate on Windows
-pip install -r requirements.txt
-cp .env.example .env
+python -m venv .venv
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+# macOS or Linux shells use source .venv/bin/activate
+python -m pip install -r requirements.txt
 python app.py
 ```
 
-The Gradio UI starts at `http://localhost:7860`.
+For scans install Tesseract, and for scanned PDFs also install Poppler on the executable search path.
 
-### Hugging Face Spaces
+### Try the review
 
-A hosted demo is available at
-[huggingface.co/spaces/grasant/fhirflame](https://huggingface.co/spaces/grasant/fhirflame).
+1. Open [Gradio](http://localhost:7860) and choose **Lab review**. Extract the built-in synthetic report.
+2. Approve sodium. On potassium, try **Fill mmol/L** to copy the unit suggested by sodium and chloride on lines 5 and 7. The field stays editable and the row stays pending. The sample has no explicit potassium unit, so hold that row. Approve chloride and glucose.
+3. Check the name and completeness, confirm and prepare the download. Expect three Observations, one DiagnosticReport and one Patient. Held rows appear only in the review history.
 
----
+Use **Ctrl + Enter** to approve and **Ctrl + Shift + Enter** to hold. On Mac use **Command** instead of **Ctrl**. The CSV lists the same approved measurements as the R4 collection and excludes the patient name and raw report.
+
+### Unit suggestions
+
+The app checks the current report for the same test with a consistent unit. If there is no such result, it can suggest a unit for sodium, potassium or chloride when both other tests within two lines on the same page use the same `mmol/L` or `mEq/L` unit. It cites the evidence beside the fill button. Conflicting evidence, held or unit-corrected supporting rows, and unsupported unit tokens block suggestions. No other reports or user histories are consulted.
+
+Filling only edits the unit field. Verify it against the original before approving, or hold the row if unsure. The original source and missing-unit count stay unchanged. The review history records the original and the saved decision.
+
+### Supported result formats
+
+- Try `Na: 139 mmol/L   K: 4.2 mmol/L` or `Glucose [LOINC 2345-7]: <100 mg/dL`. The extractor accepts multiple labeled results on one line and recognizes Na, K, Cl and CRP. It preserves supplied codes without verifying them.
+- Decimal commas such as `5,6` and scientific notation such as `1.2e3` are supported. Rewrite ambiguous numbers such as `1,200` with a decimal point and no thousands separator. The [unit list](src/lab_rows.py) is case-sensitive. Check the source and correct or hold rows with unsupported units.
+- `Glucose: 126 mg/dL (High - Normal: 70-100)` carries the source flag and range as text. No thresholds are calculated. Editing the measurement removes its flag from both downloads. Changing the unit also removes the range. The originals stay in the review history.
+- Use one synthetic patient per report. Conflicting labeled names or repeated identifiers with different values stop extraction. This check cannot establish identity. Exact repeats are omitted from drafts and require an independent decision in review.
+- Both extraction and review return `coverage` and `unrecognized`. Skipped rows include the suspected omission, page, line and reason. Check the full text for other omissions. Only recognized rows enter the queue.
 
 ## MCP Tools
 
-FhirFlame implements the [Model Context Protocol](https://modelcontextprotocol.io/) with
-two tools designed for healthcare document workflows.
+Launch `python mcp_stdio.py` from this directory using an MCP client with the virtual environment's Python executable. Standard output is reserved for MCP. Tool discovery exposes three tools.
 
-### process_medical_document
+| Tool | Inputs and output |
+| --- | --- |
+| `process_medical_document` | `document_content`, optional `document_type`, `extract_entities` and `generate_fhir`. Returns candidates and an optional draft. MCP defaults generation on. |
+| `review_lab_report` | Original `document_content`, confirmed `patient` and ordered `decisions`. A successful response includes review history, validation and the approved collection. |
+| `validate_fhir_bundle` | `fhir_bundle` and optional `fhir_version` (R4). Inspect `validation_results.is_valid` and the OperationOutcome. Transport success does not imply validity. |
 
-Accepts clinical text, extracts medical entities (conditions, medications, vitals,
-patient info), and optionally generates a FHIR bundle.
-
-```json
-{
-  "tool": "process_medical_document",
-  "input": {
-    "document_content": "Patient presents with chest pain and shortness of breath...",
-    "document_type": "clinical_note",
-    "extract_entities": true,
-    "generate_fhir": true
-  }
-}
-```
-
-### validate_fhir_bundle
-
-Validates a FHIR bundle against R4 or R5 specifications and returns a compliance report.
-
-```json
-{
-  "tool": "validate_fhir_bundle",
-  "input": {
-    "fhir_bundle": { "resourceType": "Bundle", "...": "..." },
-    "fhir_version": "R4",
-    "validation_level": "healthcare_grade"
-  }
-}
-```
-
-### Agent Workflow
-
-```mermaid
-sequenceDiagram
-    participant Agent as LLM Agent
-    participant MCP as FhirFlame MCP Server
-    participant Router as Provider Router
-    participant FHIR as FHIR Validator
-    participant LF as Langfuse
-
-    Agent->>MCP: process_medical_document()
-    MCP->>LF: start trace
-    MCP->>Router: route to optimal provider
-    Router->>Router: extract medical entities
-    Router->>FHIR: generate and validate bundle
-    FHIR->>LF: log compliance result
-    MCP-->>Agent: structured FHIR bundle + entities
-```
-
----
-
-## A2A API
-
-The agent-to-agent API runs on port 8000 (FastAPI + Uvicorn) and supports both
-synchronous and asynchronous document processing.
+## REST API
 
 ```bash
-# Health check
-curl http://localhost:8000/health
-
-# Process a clinical note
-curl -X POST http://localhost:8000/api/v1/process-document \
-  -H "Content-Type: application/json" \
-  -d '{"document_text": "Clinical note: Patient presents with chest pain"}'
+python -m uvicorn src.mcp_a2a_api:app --host 127.0.0.1 --port 8000
 ```
 
----
+Open [the development API reference](http://127.0.0.1:8000/docs). Development mode accepts a test bearer value. Keep it isolated. The legacy `/mcp/tools/*` HTTP routes are REST adapters. Use the stdio entry point with a standard MCP client.
+
+```bash
+curl http://127.0.0.1:8000/api/v1/process-document \
+  -H 'Authorization: Bearer synthetic-demo' -H 'Content-Type: application/json' \
+  -d '{"document_content":"Sodium: 139 mmol/L","document_type":"lab_report","generate_fhir":false}'
+
+curl http://127.0.0.1:8000/api/v1/review-lab \
+  -H 'Authorization: Bearer synthetic-demo' -H 'Content-Type: application/json' \
+  -d '{"document_content":"Sodium: 139 mmol/L","patient":"Alex Example","decisions":[{"line":1,"source":"Sodium: 139 mmol/L","action":"approve","value":"139","unit":"mmol/L","comparator":""}]}'
+```
+
+Send one decision for each row in `data.candidates.observations`. Keep its exact source and line. Use `hold` to exclude it or `approve` with the reviewed strings. Valid comparators are the empty string, `<`, `<=`, `>` and `>=`. At least one complete row must be approved. The server re-extracts from the supplied source. The caller is responsible for collecting actual reviewer decisions. There is no authenticated clinical sign-off or chart write.
+
+POST `/api/v1/validate-fhir` accepts a JSON object with `fhir_bundle` and optional `fhir_version`. The [R4 parser](https://pypi.org/project/google-fhir-r4/) and selected [Bundle invariants](https://hl7.org/fhir/R4/bundle.html) check structure. The result does not certify clinical accuracy, terminology, privacy or regulatory compliance. Unsupported releases fail explicitly. Previous score and HIPAA flags have been removed.
 
 ## Configuration
 
-All configuration is managed through environment variables. Copy
-[`.env.example`](.env.example) to `.env` and edit as needed.
+| Setting | Meaning |
+| --- | --- |
+| `DB_BACKEND=sqlite` | Use a local job database. Use synthetic data even in local mode. |
+| `FHIRFLAME_ALLOW_CLOUD=false` | Default. Remote processing and tracing require explicit opt-in. The lab tab uses local extraction. |
+| `USE_REAL_OLLAMA=true` | Enable local Ollama suggestions for general text. Configure `OLLAMA_BASE_URL` and `OLLAMA_MODEL`. |
+| `MISTRAL_API_KEY` | With cloud opt-in, enable the optional OCR checkbox in Document Upload. |
+| `HF_TOKEN`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `MODAL_ENDPOINT_URL` | Optional external providers for general text when enabled. |
+| `DISABLE_LANGFUSE=true` | Keep remote tracing off even in cloud mode. |
+| `FHIRFLAME_VALIDATOR_URL`, `FHIRFLAME_BUNDLE_PROFILE` | Set both to require a local R4 server's [Bundle $validate operation](https://hl7.org/fhir/R4/resource-operation-validate.html). Use a loopback base URL or the Docker hostname `fhir-validator`, and the canonical profile URL with its version. |
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `USE_REAL_OLLAMA` | No | Enable local Ollama provider (`true`) |
-| `OLLAMA_BASE_URL` | No | Ollama endpoint, default `http://localhost:11434` |
-| `OLLAMA_MODEL` | No | Model name, default `codellama:13b-instruct` |
-| `MISTRAL_API_KEY` | No | Mistral API key for vision/OCR |
-| `HF_TOKEN` | No | HuggingFace Inference API token |
-| `MODAL_TOKEN_ID` | No | Modal Labs token ID for GPU cloud |
-| `MODAL_TOKEN_SECRET` | No | Modal Labs token secret |
-| `LANGFUSE_SECRET_KEY` | No | Langfuse secret key for observability |
-| `LANGFUSE_PUBLIC_KEY` | No | Langfuse public key |
-| `LANGFUSE_HOST` | No | Langfuse endpoint, default `https://cloud.langfuse.com` |
-| `ENABLE_FHIR_R4` | No | Enable FHIR R4 validation (`true`) |
-| `ENABLE_FHIR_R5` | No | Enable FHIR R5 validation (`true`) |
-
-No API keys are required for local development -- Ollama runs entirely on your machine.
-
----
+Profile checks are optional unless configured. Preload the receiving guide on the local server and configure its own offline terminology policy. Unavailable checks, malformed responses and error or fatal issues block reviewed export. Standalone resources receive structural checks only. Profiles and terminology are separate from base parsing.
 
 ## Project Structure
 
-```text
-fhirflame/
-├── app.py                          # Application entry point and job manager
-├── frontend_ui.py                  # Gradio UI definition
-├── database.py                     # PostgreSQL / SQLite persistence
-├── src/
-│   ├── fhirflame_mcp_server.py     # MCP server and tool handlers
-│   ├── mcp_a2a_api.py              # FastAPI A2A endpoints
-│   ├── workflow_orchestrator.py    # End-to-end processing pipeline
-│   ├── enhanced_codellama_processor.py  # Multi-provider AI routing
-│   ├── codellama_processor.py      # Base LLM processor
-│   ├── fhir_validator.py           # FHIR R4/R5 validation engine
-│   ├── dicom_processor.py          # DICOM metadata extraction
-│   ├── file_processor.py           # File upload handling
-│   ├── medical_extraction_utils.py # Entity extraction utilities
-│   ├── monitoring.py               # Langfuse integration
-│   └── heavy_workload_demo.py      # Batch processing demo
-├── cloud_modal/                    # Modal Labs cloud functions
-├── modal_deployments/              # Standalone Modal app definitions
-├── tests/                          # 29 test modules (pytest)
-│   ├── pytest.ini                  # Pytest configuration
-│   └── medical_files/              # Test fixtures
-├── official_fhir_tests/            # FHIR R4/R5 JSON fixtures
-├── samples/                        # Sample clinical documents
-├── static/                         # Favicon and web manifest
-├── docker-compose.local.yml        # Full local stack (6 services)
-├── docker-compose.modal.yml        # Modal-oriented deployment
-├── Dockerfile                      # Main container image
-├── Dockerfile.hf-spaces            # Hugging Face Spaces image
-├── requirements.txt                # Python dependencies
-├── .env.example                    # Environment variable template
-└── LICENSE                         # Apache 2.0
-```
-
----
+- [Extraction and review](src/review.py) and [Gradio controls](src/review_ui.py)
+- [Shared pipeline](src/workflow_orchestrator.py) and [R4 validation](src/fhir_validator.py)
+- [MCP tools](src/fhirflame_mcp_server.py) and [REST API](src/mcp_a2a_api.py)
+- [Synthetic test suite](tests/test_review.py) and [assessment diagnostics](docs/assessment.py)
 
 ## Testing
 
-The test suite uses pytest with asyncio support and is configured in
-[`tests/pytest.ini`](tests/pytest.ini).
+Run the offline checks in a fresh shell with dotenv loading disabled. The other demo scripts may require external services, credentials or GPUs.
 
-```bash
-# Run the full suite
-python -m pytest tests/ -v
-
-# Run with coverage
-python -m pytest tests/ --cov=src --cov-report=term-missing
-
-# Run a specific marker
-python -m pytest tests/ -m unit -v
+```powershell
+$env:PYTHON_DOTENV_DISABLED="1"
+$env:DISABLE_LANGFUSE="true"
+$env:USE_REAL_OLLAMA="false"
+python -m pytest --asyncio-mode=auto tests/test_mcp_server_tdd.py tests/test_fhir_validation_tdd.py tests/test_local_processor.py tests/test_review.py tests/test_rate_limiter.py tests/test_lab_rows.py tests/test_result_views.py tests/test_site_example.py tests/test_integrated_workflow.py tests/test_processing_queue.py
+python docs/assessment.py --r4
+python docs/lab_benchmark.py --check
 ```
 
-Available markers: `unit`, `integration`, `gpu`, `mcp`.
-
----
+The [regression workflow](https://github.com/leksval/fhirflame/actions/workflows/review.yml) runs the focused tests and benchmark on pushes and pull requests. The [lab benchmark](docs/lab_benchmark.py) checks 30 generated text reports and 120 rows across three template styles. It compares test name, comparator, value and unit before review, including repeated analytes and 15 intentionally missing units. This is a regression check for the supported patterns. It does not measure clinical accuracy, OCR quality or performance on new layouts.
 
 ## Technology Stack
 
-### Core
-
-- Python 3.11, FastAPI, Gradio, asyncio
-
-### AI / ML
-
-- Ollama (CodeLlama 13B), HuggingFace Inference API, Modal Labs (L4 GPU), Mistral (vision/OCR)
-- LangChain for orchestration
-
-### Healthcare
-
-- FHIR R4/R5 via `fhir-resources`, DICOM via `pydicom`, HL7 standards
-
-### Infrastructure
-
-- Docker Compose, PostgreSQL, ClickHouse, Langfuse
-- Hugging Face Spaces and Modal Labs for cloud deployment
-
-### Test Frameworks
-
-- pytest, pytest-asyncio, pytest-cov, pytest-mock, pytest-benchmark
-
----
+Python, FastAPI, Gradio, Google FHIR R4 protobufs, the MCP Python SDK, pydicom, PyPDF2, Tesseract, SQLite and optional PostgreSQL.
 
 ## Contributing
 
 Contributions are welcome. To get started:
 
 ```bash
-git clone https://github.com/grasant/fhirflame.git
+git clone https://github.com/leksval/fhirflame.git
 cd fhirflame
 pip install -r requirements.txt
-python -m pytest tests/ -v
+python -m pytest --asyncio-mode=auto tests/test_review.py
 ```
 
 1. Fork the repository and create a feature branch.
