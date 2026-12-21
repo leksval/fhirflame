@@ -1,0 +1,40 @@
+name: Lab review regression tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+      DISABLE_LANGFUSE: "true"
+      USE_REAL_OLLAMA: "false"
+      FHIRFLAME_ALLOW_CLOUD: "false"
+      GRADIO_ANALYTICS_ENABLED: "False"
+      DB_BACKEND: sqlite
+      SQLITE_DB_PATH: /tmp/fhirflame-review.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: "**/requirements.txt"
+      - name: Install dependencies and run offline checks
+        run: |
+          if [ -f fhirflame/app.py ]; then cd fhirflame; fi
+          python -m pip install -r requirements.txt
+          python -m pip check
+          python -m pytest -q -rs --asyncio-mode=auto \
+            tests/test_mcp_server_tdd.py tests/test_fhir_validation_tdd.py \
+            tests/test_local_processor.py tests/test_review.py \
+            tests/test_rate_limiter.py tests/test_lab_rows.py \
+            tests/test_result_views.py tests/test_site_example.py \
+            tests/test_integrated_workflow.py tests/test_processing_queue.py \
+            tests/test_real_workflow.py tests/test_workflow_direct.py \
+            tests/test_mcp_sample_task.py tests/test_cancellation_fix.py tests/test_batch_fix.py
+          python docs/lab_benchmark.py --check
